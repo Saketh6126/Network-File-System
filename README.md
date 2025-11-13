@@ -1,1 +1,648 @@
-[![Review Assignment Due Date](https://classroom.github.com/assets/deadline-readme-button-22041afd0340ce965d47ae6ef1cefeee28c7c493a6346c4f15d667ab976d596c.svg)](https://classroom.github.com/a/0ek2UV58)
+# Distributed File System - Network File System (NFS)[![Review Assignment Due Date](https://classroom.github.com/assets/deadline-readme-button-22041afd0340ce965d47ae6ef1cefeee28c7c493a6346c4f15d667ab976d596c.svg)](https://classroom.github.com/a/0ek2UV58)
+
+
+A multi-threaded distributed file system implementation in C with support for concurrent file operations, sentence-level locking, and real-time statistics tracking.
+
+## Features
+
+- **Multi-threaded Architecture**: Name Server and Storage Servers handle multiple concurrent connections
+- **Sentence-Level Locking**: Prevents concurrent writes to the same sentence while allowing parallel writes to different sentences
+- **Incremental Write Operations**: Real-time temp file updates visible during write operations
+- **Atomic File Operations**: Uses temporary files and atomic rename for data integrity
+- **Persistent Metadata**: Maintains user and file information across restarts
+- **Real-time Statistics**: Tracks word count, character count, and modification timestamps
+- **Independent Storage**: Each storage server maintains its own isolated storage directory
+
+## System Architecture
+
+```
+┌─────────────┐
+│   Client    │ ──┐
+└─────────────┘   │
+                  │
+┌─────────────┐   │     ┌──────────────┐
+│   Client    │ ──┼────→│ Name Server  │
+└─────────────┘   │     │  (Port 8080) │
+                  │     └──────────────┘
+┌─────────────┐   │           │
+│   Client    │ ──┘           │
+└─────────────┘               │
+                              ├──→ ┌──────────────────┐
+                              │    │ Storage Server 1 │
+                              │    │   (Port 9001)    │
+                              │    └──────────────────┘
+                              │
+                              └──→ ┌──────────────────┐
+                                   │ Storage Server 2 │
+                                   │   (Port 9002)    │
+                                   └──────────────────┘
+```
+
+### Components
+
+1. **Name Server** (Port 8080)
+   - Central coordinator for all operations
+   - Manages metadata (users, files, storage server mappings)
+   - Routes client requests to appropriate storage servers
+   - Persists data in `users.dat` and `files.dat`
+
+2. **Storage Servers** (Port 9001+)
+   - Store actual file content
+   - Handle READ/WRITE operations
+   - Implement sentence-level locking
+   - Each maintains isolated storage: `ss_storage_<port>/`
+
+3. **Clients**
+   - User interface for file operations
+   - Maintains persistent connection to Name Server
+   - Creates temporary connections to Storage Servers for data operations
+
+## Setup
+
+### Prerequisites
+
+- GCC compiler with C99 support
+- POSIX-compliant operating system (Linux/macOS)
+- Make utility
+
+### Compilation
+
+```bash
+# Clean previous builds
+make clean
+
+# Compile all components
+make
+
+# This will generate three executables:
+# - name_server
+# - storage_server
+# - client
+```
+
+## Execution
+
+### 1. Start the Name Server
+
+```bash
+./name_server
+```
+
+**Output:**
+```
+[Thu Nov 13 19:00:00 2025] [INFO] Name Server listening on port 8080
+```
+
+The Name Server must be started first as it coordinates all operations.
+
+### 2. Start Storage Servers
+
+Open **separate terminals** for each storage server:
+
+**Terminal 2:**
+```bash
+./storage_server 9001
+```
+
+**Terminal 3:**
+```bash
+./storage_server 9002
+```
+
+**Output (each):**
+```
+[Thu Nov 13 19:00:05 2025] [INFO] Connected to Name Server, registering port 9001
+[Thu Nov 13 19:00:05 2025] [INFO] Storage Server listening on port 9001
+```
+
+**Note:** You can start as many storage servers as needed with different ports (e.g., 9003, 9004, etc.)
+
+### 3. Start Client(s)
+
+Open **new terminal(s)** for each client:
+
+```bash
+./client
+```
+
+**Initial Prompt:**
+```
+Enter username: 
+```
+
+Enter your username and press Enter. You'll see:
+
+```
+Welcome, <username>!
+Available commands:
+  LIST                          - List all users
+  VIEW                          - List all files
+  CREATE <file>                 - Create a new file
+  READ <file>                   - Read file content
+  WRITE <file> <sentence_idx>   - Write to file at sentence/word position
+                                  (type 'ETIRW' on new line to finish)
+  exit                          - Exit client
+
+<username> > 
+```
+
+## Commands Reference
+
+### 1. LIST - List All Users
+
+Lists all registered users in the system.
+
+**Syntax:**
+```
+LIST
+```
+
+**Example:**
+```
+ALICE > LIST
+---> ALICE
+---> BOB
+---> CHARLIE
+```
+
+---
+
+### 2. VIEW - List Files
+
+Display files stored in the system with various options.
+
+**Syntax:**
+```
+VIEW [-a] [-l]
+```
+
+**Flags:**
+- `-a` : Show all files (default: only files owned by current user)
+- `-l` : Show detailed information (word count, character count, timestamps)
+
+**Examples:**
+
+**Basic view (your files only):**
+```
+BOB > VIEW
+File: report.txt (Owner: BOB)
+File: notes.txt (Owner: BOB)
+```
+
+**View all files:**
+```
+BOB > VIEW -a
+File: report.txt (Owner: BOB)
+File: project.txt (Owner: ALICE)
+File: data.txt (Owner: CHARLIE)
+```
+
+**Detailed view:**
+```
+BOB > VIEW -l
+File: report.txt (Owner: BOB)
+  Words: 150, Characters: 823
+  Created: Thu Nov 13 18:30:00 2025
+  Modified: Thu Nov 13 19:15:23 2025
+  Storage: 127.0.0.1:9001, 127.0.0.1:9002
+```
+
+**All files with details:**
+```
+BOB > VIEW -al
+File: report.txt (Owner: BOB)
+  Words: 150, Characters: 823
+  Created: Thu Nov 13 18:30:00 2025
+  Modified: Thu Nov 13 19:15:23 2025
+  Storage: 127.0.0.1:9001, 127.0.0.1:9002
+
+File: project.txt (Owner: ALICE)
+  Words: 342, Characters: 1923
+  Created: Thu Nov 13 17:45:12 2025
+  Modified: Thu Nov 13 18:52:08 2025
+  Storage: 127.0.0.1:9001, 127.0.0.1:9002
+```
+
+---
+
+### 3. CREATE - Create New File
+
+Creates a new empty file in the system.
+
+**Syntax:**
+```
+CREATE <filename>
+```
+
+**Example:**
+```
+ALICE > CREATE report.txt
+File 'report.txt' created successfully.
+Assigned to Storage Servers: 127.0.0.1:9001, 127.0.0.1:9002
+```
+
+**Notes:**
+- Filename must be unique across the entire system
+- File is initially empty (0 words, 0 characters)
+- Automatically replicated to two storage servers (if available)
+- Owner is set to the current user
+
+---
+
+### 4. READ - Read File Content
+
+Reads and displays the complete content of a file.
+
+**Syntax:**
+```
+READ <filename>
+```
+
+**Example:**
+```
+BOB > READ report.txt
+Connecting to Storage Server at 127.0.0.1:9001...
+Connected successfully to Storage Server!
+
+--- File Content: report.txt ---
+This is the quarterly report. Sales have increased by 25 percent.
+The marketing team exceeded expectations.
+--- End of File ---
+```
+
+**Notes:**
+- Connects directly to the storage server hosting the file
+- Displays complete file content
+- Automatically closes storage server connection after reading
+- Returns error if file doesn't exist
+
+---
+
+### 5. WRITE - Write to File (Word-Level Insertion)
+
+Write content to a file at specific sentence and word positions with sentence-level locking.
+
+**Syntax:**
+```
+WRITE <filename> <sentence_idx>
+```
+
+**Write Operation Format:**
+```
+<word_idx> <content>
+```
+
+**Termination:**
+```
+ETIRW
+```
+
+**Example:**
+
+```
+ALICE > WRITE report.txt 0
+Connecting to Storage Server at 127.0.0.1:9001...
+Connected successfully to Storage Server!
+Lock acquired! You can now edit sentence 0.
+Enter write operations (format: <word_idx> <words>, type 'ETIRW' to finish):
+0 The quarterly report shows
+5 significant growth in Q4
+10 across all departments
+ETIRW
+Write Successful!
+```
+
+**Result:** 
+```
+The quarterly report shows significant growth in Q4 across all departments
+```
+
+**Word Index Explanation:**
+- `0` = Insert at beginning
+- `5` = Insert after 5th word
+- `10` = Insert after 10th word
+
+**Example - Modifying Existing Content:**
+
+**Initial content:**
+```
+Hello world
+```
+
+**Operations:**
+```
+ALICE > WRITE report.txt 0
+Lock acquired! You can now edit sentence 0.
+1 beautiful
+ETIRW
+```
+
+**Result:**
+```
+Hello beautiful world
+```
+
+**Features:**
+- **Sentence-Level Locking**: Only one user can edit a specific sentence at a time
+- **Incremental Updates**: Temp file (`.tmp`) updated after each line
+- **Atomic Operations**: Final rename ensures data integrity
+- **Lock Release**: Automatic lock release on ETIRW or disconnect
+
+---
+
+### 6. Concurrent Write Protection
+
+**Scenario:** Two users try to edit the same sentence simultaneously.
+
+**User 1:**
+```
+ALICE > WRITE data.txt 0
+Lock acquired! You can now edit sentence 0.
+0 Alice is editing
+```
+
+**User 2 (simultaneous):**
+```
+BOB > WRITE data.txt 0
+ERROR: Sentence is locked by another user
+```
+
+**Note:** User 2 can write to a different sentence:
+```
+BOB > WRITE data.txt 1
+Lock acquired! You can now edit sentence 1.
+0 Bob can edit sentence 1
+```
+
+---
+
+### 7. EXIT - Exit Client
+
+Closes the client connection gracefully.
+
+**Syntax:**
+```
+exit
+```
+
+**Example:**
+```
+ALICE > exit
+[Thu Nov 13 19:30:00 2025] [INFO] 'exit' command received. Shutting down.
+[Thu Nov 13 19:30:00 2025] [INFO] Client shutdown complete.
+```
+
+---
+
+## File Structure
+
+### Project Files
+```
+.
+├── Makefile              # Build configuration
+├── README.md            # This file
+├── logger.h             # Logging utility
+├── name_server.c        # Name Server implementation
+├── storage_server.c     # Storage Server implementation
+├── client.c             # Client implementation
+├── SENTENCE_LOCKING.md  # Locking implementation details
+├── users.dat           # Persistent user database (auto-created)
+├── files.dat           # Persistent file metadata (auto-created)
+└── ss_storage_<port>/  # Storage server directories (auto-created)
+    ├── file1.txt
+    ├── file2.txt
+    └── file.txt.tmp    # Temporary file during writes
+```
+
+### Metadata Format
+
+**users.dat:**
+```
+ALICE
+BOB
+CHARLIE
+```
+
+**files.dat:**
+```
+filename,port1,port2,owner,created_time,word_count,char_count
+report.txt,9001,9002,ALICE,1763042514,150,823
+notes.txt,9001,9002,BOB,1763038912,45,234
+```
+
+---
+
+## Advanced Usage
+
+### Testing Concurrent Writes
+
+**Setup:** Start 1 Name Server, 2 Storage Servers, and 2 Clients.
+
+**Client 1 (ALICE):**
+```bash
+./client
+Enter username: ALICE
+ALICE > CREATE test.txt
+ALICE > WRITE test.txt 0
+0 This is sentence one.
+# (Don't send ETIRW yet)
+```
+
+**Client 2 (BOB):**
+```bash
+./client
+Enter username: BOB
+BOB > WRITE test.txt 0
+ERROR: Sentence is locked by another user
+
+BOB > WRITE test.txt 1
+Lock acquired! You can now edit sentence 1.
+0 This is sentence two.
+ETIRW
+Write Successful!
+```
+
+**Client 1 (Complete):**
+```
+ETIRW
+Write Successful!
+```
+
+### Monitoring Temp Files
+
+During a WRITE operation, you can monitor the temporary file:
+
+**Terminal Window:**
+```bash
+watch -n 0.5 'ls -lh ss_storage_9001/*.tmp 2>/dev/null && cat ss_storage_9001/*.tmp'
+```
+
+You'll see the `.tmp` file being updated incrementally as the user types each line!
+
+---
+
+## Error Handling
+
+### Common Errors
+
+1. **"ERROR: Must register first"**
+   - Cause: Trying to send commands without username
+   - Solution: Restart client and enter username
+
+2. **"ERROR: File already exists"**
+   - Cause: Trying to CREATE a file that already exists
+   - Solution: Use different filename or READ/WRITE existing file
+
+3. **"ERROR: File not found"**
+   - Cause: Trying to READ/WRITE non-existent file
+   - Solution: Use CREATE first or check filename with VIEW
+
+4. **"ERROR: Sentence is locked by another user"**
+   - Cause: Another user is editing the same sentence
+   - Solution: Wait or edit a different sentence
+
+5. **"ERROR: Sentence index out of range"**
+   - Cause: Trying to write to non-existent sentence
+   - Solution: Use sentence index 0 for first sentence, or existing index
+
+6. **"Cannot connect to Storage Server"**
+   - Cause: Storage server not running or wrong port
+   - Solution: Verify storage server is running and registered
+
+---
+
+## Logging
+
+All components log their activities with timestamps:
+
+**Log Format:**
+```
+[Day Mon DD HH:MM:SS YYYY] [LEVEL] Message
+```
+
+**Log Levels:**
+- `INFO` - Normal operations
+- `DEBUG` - Detailed execution flow
+- `WARN` - Warnings (non-critical issues)
+- `ERROR` - Errors (operation failures)
+
+**Example:**
+```
+[Thu Nov 13 19:15:23 2025] [INFO] User 'ALICE' requested WRITE for 'report.txt'
+[Thu Nov 13 19:15:23 2025] [DEBUG] Lock acquired by ALICE for sentence 0
+[Thu Nov 13 19:15:30 2025] [INFO] Wrote to file: report.txt (sentence 0) - 8 words, 45 chars
+[Thu Nov 13 19:15:30 2025] [INFO] Updated stats for report.txt: 8 words, 45 chars
+```
+
+---
+
+## Shutdown
+
+### Graceful Shutdown
+
+1. **Exit all clients:** Type `exit` in each client
+2. **Stop Storage Servers:** Press `Ctrl+C` in each storage server terminal
+3. **Stop Name Server:** Press `Ctrl+C` in name server terminal
+
+### Force Shutdown
+
+```bash
+pkill -9 name_server storage_server client
+```
+
+---
+
+## Implementation Details
+
+### Sentence-Level Locking Mechanism
+
+- Lock acquired when WRITE command received
+- Lock held during entire user input session
+- Lock released on ETIRW or connection loss
+- Maximum 100 concurrent locks supported
+- Automatic cleanup on disconnect
+
+### Atomic Write Operations
+
+1. Lock acquired for sentence
+2. Temp file created: `filename.tmp`
+3. File updated incrementally on each line
+4. On ETIRW: `rename(filename.tmp, filename)` (atomic)
+5. Statistics sent to Name Server
+6. Lock released
+
+### Statistics Tracking
+
+- **Word Count**: Space-delimited tokens
+- **Character Count**: Total characters including spaces
+- **Timestamps**: Unix epoch seconds
+- **Updates**: Real-time on every WRITE completion
+
+---
+
+## Troubleshooting
+
+### "Bus error" or Crash
+
+**Cause:** Stack overflow (fixed in current version)  
+**Solution:** Use dynamic memory allocation (already implemented)
+
+### Temp files not visible
+
+**Cause:** Temp file created/deleted too fast  
+**Solution:** Add delays between write operations or use `watch` command
+
+### Port already in use
+
+```
+ERROR: Bind failed
+```
+
+**Solution:**
+```bash
+# Kill process using the port
+lsof -ti:8080 | xargs kill -9
+lsof -ti:9001 | xargs kill -9
+```
+
+### Files not replicating
+
+**Cause:** Only one storage server running  
+**Solution:** Start at least 2 storage servers before CREATE
+
+---
+
+## Performance
+
+- **Concurrent Clients**: Up to 20 simultaneous connections per server
+- **File Size**: Tested up to 1MB files
+- **Response Time**: < 100ms for metadata operations
+- **Lock Wait Time**: Indefinite (until lock released)
+
+---
+
+## Future Enhancements
+
+- [ ] DELETE command for file removal
+- [ ] COPY command for file duplication
+- [ ] Directory support
+- [ ] Compression for large files
+- [ ] Encryption for secure storage
+- [ ] Load balancing across storage servers
+- [ ] Automatic replication on server failure
+- [ ] Search functionality across files
+
+---
+
+## Credits
+
+Developed as part of Operating Systems and Networks course project.
+
+**Team:** SASA  
+**Date:** November 2025
+
+---
+
+## License
+
+This project is for educational purposes only.

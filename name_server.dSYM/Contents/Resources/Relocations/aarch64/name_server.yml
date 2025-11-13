@@ -1,0 +1,27 @@
+---
+triple:          'arm64-apple-darwin'
+binary-path:     name_server
+relocations:
+  - { offsetInCU: 0x26, offset: 0x26, size: 0x8, addend: 0x0, symName: _get_available_storage_server, symObjAddr: 0x0, symBinAddr: 0x100003F5C, symSize: 0xB4 }
+  - { offsetInCU: 0x3F, offset: 0x3F, size: 0x8, addend: 0x0, symName: _user_list_mutex, symObjAddr: 0x3240, symBinAddr: 0x10000C000, symSize: 0x0 }
+  - { offsetInCU: 0xAC, offset: 0xAC, size: 0x8, addend: 0x0, symName: _file_list_mutex, symObjAddr: 0x3280, symBinAddr: 0x10000C040, symSize: 0x0 }
+  - { offsetInCU: 0xC1, offset: 0xC1, size: 0x8, addend: 0x0, symName: _ss_list_mutex, symObjAddr: 0x32C0, symBinAddr: 0x10000C080, symSize: 0x0 }
+  - { offsetInCU: 0xD6, offset: 0xD6, size: 0x8, addend: 0x0, symName: _num_storage_servers, symObjAddr: 0x8598, symBinAddr: 0x10000C0C4, symSize: 0x0 }
+  - { offsetInCU: 0xF2, offset: 0xF2, size: 0x8, addend: 0x0, symName: _server_running, symObjAddr: 0x3300, symBinAddr: 0x10000C0C0, symSize: 0x0 }
+  - { offsetInCU: 0x10B, offset: 0x10B, size: 0x8, addend: 0x0, symName: _get_available_storage_server, symObjAddr: 0x0, symBinAddr: 0x100003F5C, symSize: 0xB4 }
+  - { offsetInCU: 0x130, offset: 0x130, size: 0x8, addend: 0x0, symName: _get_available_storage_server.next_ss_index, symObjAddr: 0x859C, symBinAddr: 0x10000C194, symSize: 0x0 }
+  - { offsetInCU: 0x16C, offset: 0x16C, size: 0x8, addend: 0x0, symName: _ss_list, symBinAddr: 0x10000C0CC, symSize: 0x0 }
+  - { offsetInCU: 0x1B5, offset: 0x1B5, size: 0x8, addend: 0x0, symName: _server_sock_fd, symBinAddr: 0x10000C0C8, symSize: 0x0 }
+  - { offsetInCU: 0x205, offset: 0x205, size: 0x8, addend: 0x0, symName: _log_message, symObjAddr: 0xB4, symBinAddr: 0x100004010, symSize: 0x90 }
+  - { offsetInCU: 0x253, offset: 0x253, size: 0x8, addend: 0x0, symName: _check_user_exists, symObjAddr: 0x144, symBinAddr: 0x1000040A0, symSize: 0x124 }
+  - { offsetInCU: 0x297, offset: 0x297, size: 0x8, addend: 0x0, symName: _add_user_to_persistence, symObjAddr: 0x268, symBinAddr: 0x1000041C4, symSize: 0x88 }
+  - { offsetInCU: 0x2C9, offset: 0x2C9, size: 0x8, addend: 0x0, symName: _add_file_to_persistence, symObjAddr: 0x2F0, symBinAddr: 0x10000424C, symSize: 0x140 }
+  - { offsetInCU: 0x333, offset: 0x333, size: 0x8, addend: 0x0, symName: _update_file_stats, symObjAddr: 0x430, symBinAddr: 0x10000438C, symSize: 0xA4C }
+  - { offsetInCU: 0x516, offset: 0x516, size: 0x8, addend: 0x0, symName: _check_file_exists, symObjAddr: 0xE7C, symBinAddr: 0x100004DD8, symSize: 0x17C }
+  - { offsetInCU: 0x58B, offset: 0x58B, size: 0x8, addend: 0x0, symName: _find_file_storage_server, symObjAddr: 0xFF8, symBinAddr: 0x100004F54, symSize: 0x28C }
+  - { offsetInCU: 0x65E, offset: 0x65E, size: 0x8, addend: 0x0, symName: _get_ip_for_port, symObjAddr: 0x1284, symBinAddr: 0x1000051E0, symSize: 0xAC }
+  - { offsetInCU: 0x6A5, offset: 0x6A5, size: 0x8, addend: 0x0, symName: _handle_connection, symObjAddr: 0x1330, symBinAddr: 0x10000528C, symSize: 0x1B28 }
+  - { offsetInCU: 0xCBD, offset: 0xCBD, size: 0x8, addend: 0x0, symName: __OSSwapInt16, symObjAddr: 0x2E58, symBinAddr: 0x100006DB4, symSize: 0x24 }
+  - { offsetInCU: 0xCE5, offset: 0xCE5, size: 0x8, addend: 0x0, symName: _handle_sigint, symObjAddr: 0x2E7C, symBinAddr: 0x100006DD8, symSize: 0x48 }
+  - { offsetInCU: 0xD0B, offset: 0xD0B, size: 0x8, addend: 0x0, symName: _main, symObjAddr: 0x2EC4, symBinAddr: 0x100006E20, symSize: 0x378 }
+...

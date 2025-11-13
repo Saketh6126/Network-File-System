@@ -1,0 +1,30 @@
+---
+triple:          'arm64-apple-darwin'
+binary-path:     storage_server
+relocations:
+  - { offsetInCU: 0x26, offset: 0x26, size: 0x8, addend: 0x0, symName: _is_sentence_locked, symObjAddr: 0x0, symBinAddr: 0x100003A80, symSize: 0x130 }
+  - { offsetInCU: 0x3F, offset: 0x3F, size: 0x8, addend: 0x0, symName: _server_running, symObjAddr: 0x3AE8, symBinAddr: 0x10000C000, symSize: 0x0 }
+  - { offsetInCU: 0x6B, offset: 0x6B, size: 0x8, addend: 0x0, symName: _file_mutex, symObjAddr: 0x3AF0, symBinAddr: 0x10000C008, symSize: 0x0 }
+  - { offsetInCU: 0xD8, offset: 0xD8, size: 0x8, addend: 0x0, symName: _num_locks, symObjAddr: 0x9814, symBinAddr: 0x10000C088, symSize: 0x0 }
+  - { offsetInCU: 0xED, offset: 0xED, size: 0x8, addend: 0x0, symName: _locks_mutex, symObjAddr: 0x3B30, symBinAddr: 0x10000C048, symSize: 0x0 }
+  - { offsetInCU: 0x11A, offset: 0x11A, size: 0x8, addend: 0x0, symName: _server_sock_fd, symBinAddr: 0x100015370, symSize: 0x0 }
+  - { offsetInCU: 0x12F, offset: 0x12F, size: 0x8, addend: 0x0, symName: _storage_dir, symBinAddr: 0x100015374, symSize: 0x0 }
+  - { offsetInCU: 0x151, offset: 0x151, size: 0x8, addend: 0x0, symName: _active_locks, symBinAddr: 0x10000C090, symSize: 0x0 }
+  - { offsetInCU: 0x220, offset: 0x220, size: 0x8, addend: 0x0, symName: _is_sentence_locked, symObjAddr: 0x0, symBinAddr: 0x100003A80, symSize: 0x130 }
+  - { offsetInCU: 0x280, offset: 0x280, size: 0x8, addend: 0x0, symName: _acquire_sentence_lock, symObjAddr: 0x130, symBinAddr: 0x100003BB0, symSize: 0x208 }
+  - { offsetInCU: 0x2EE, offset: 0x2EE, size: 0x8, addend: 0x0, symName: _release_sentence_lock, symObjAddr: 0x338, symBinAddr: 0x100003DB8, symSize: 0x18C }
+  - { offsetInCU: 0x366, offset: 0x366, size: 0x8, addend: 0x0, symName: _release_all_locks_for_socket, symObjAddr: 0x4C4, symBinAddr: 0x100003F44, symSize: 0x128 }
+  - { offsetInCU: 0x3B4, offset: 0x3B4, size: 0x8, addend: 0x0, symName: _handle_sigint, symObjAddr: 0x5EC, symBinAddr: 0x10000406C, symSize: 0x48 }
+  - { offsetInCU: 0x3D8, offset: 0x3D8, size: 0x8, addend: 0x0, symName: _log_message, symObjAddr: 0x634, symBinAddr: 0x1000040B4, symSize: 0x90 }
+  - { offsetInCU: 0x426, offset: 0x426, size: 0x8, addend: 0x0, symName: _init_storage, symObjAddr: 0x6C4, symBinAddr: 0x100004144, symSize: 0x28C }
+  - { offsetInCU: 0x4C0, offset: 0x4C0, size: 0x8, addend: 0x0, symName: _handle_create, symObjAddr: 0x950, symBinAddr: 0x1000043D0, symSize: 0x1B4 }
+  - { offsetInCU: 0x52D, offset: 0x52D, size: 0x8, addend: 0x0, symName: _split_sentences, symObjAddr: 0xB04, symBinAddr: 0x100004584, symSize: 0x2BC }
+  - { offsetInCU: 0x5E4, offset: 0x5E4, size: 0x8, addend: 0x0, symName: _split_words, symObjAddr: 0xDC0, symBinAddr: 0x100004840, symSize: 0x120 }
+  - { offsetInCU: 0x659, offset: 0x659, size: 0x8, addend: 0x0, symName: _handle_write, symObjAddr: 0xEE0, symBinAddr: 0x100004960, symSize: 0xF2C }
+  - { offsetInCU: 0x99B, offset: 0x99B, size: 0x8, addend: 0x0, symName: _handle_read, symObjAddr: 0x1E0C, symBinAddr: 0x10000588C, symSize: 0x214 }
+  - { offsetInCU: 0xA21, offset: 0xA21, size: 0x8, addend: 0x0, symName: _handle_client_connection, symObjAddr: 0x2020, symBinAddr: 0x100005AA0, symSize: 0x128C }
+  - { offsetInCU: 0xE8A, offset: 0xE8A, size: 0x8, addend: 0x0, symName: __OSSwapInt16, symObjAddr: 0x32AC, symBinAddr: 0x100006D2C, symSize: 0x24 }
+  - { offsetInCU: 0xEB2, offset: 0xEB2, size: 0x8, addend: 0x0, symName: _register_with_name_server, symObjAddr: 0x32D0, symBinAddr: 0x100006D50, symSize: 0x36C }
+  - { offsetInCU: 0xF48, offset: 0xF48, size: 0x8, addend: 0x0, symName: _parse_name_server_response, symObjAddr: 0x363C, symBinAddr: 0x1000070BC, symSize: 0xB0 }
+  - { offsetInCU: 0xF9A, offset: 0xF9A, size: 0x8, addend: 0x0, symName: _main, symObjAddr: 0x36EC, symBinAddr: 0x10000716C, symSize: 0x3F8 }
+...
