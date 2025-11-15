@@ -2,16 +2,18 @@
 triple:          'arm64-apple-darwin'
 binary-path:     client
 relocations:
-  - { offsetInCU: 0x26, offset: 0x26, size: 0x8, addend: 0x0, symName: _handle_sigint, symObjAddr: 0x0, symBinAddr: 0x100002348, symSize: 0x58 }
-  - { offsetInCU: 0x3F, offset: 0x3F, size: 0x8, addend: 0x0, symName: _client_running, symObjAddr: 0x1350, symBinAddr: 0x100008000, symSize: 0x0 }
-  - { offsetInCU: 0x85, offset: 0x85, size: 0x8, addend: 0x0, symName: _nm_sock_fd, symBinAddr: 0x100008068, symSize: 0x0 }
-  - { offsetInCU: 0x9A, offset: 0x9A, size: 0x8, addend: 0x0, symName: _current_username, symBinAddr: 0x100008004, symSize: 0x0 }
-  - { offsetInCU: 0xE9, offset: 0xE9, size: 0x8, addend: 0x0, symName: _handle_sigint, symObjAddr: 0x0, symBinAddr: 0x100002348, symSize: 0x58 }
-  - { offsetInCU: 0x10D, offset: 0x10D, size: 0x8, addend: 0x0, symName: _log_message, symObjAddr: 0x58, symBinAddr: 0x1000023A0, symSize: 0x90 }
-  - { offsetInCU: 0x15B, offset: 0x15B, size: 0x8, addend: 0x0, symName: _read_server_response, symObjAddr: 0xE8, symBinAddr: 0x100002430, symSize: 0xE8 }
-  - { offsetInCU: 0x18D, offset: 0x18D, size: 0x8, addend: 0x0, symName: _command_loop, symObjAddr: 0x1D0, symBinAddr: 0x100002518, symSize: 0x2F0 }
-  - { offsetInCU: 0x242, offset: 0x242, size: 0x8, addend: 0x0, symName: _handle_read_command, symObjAddr: 0x4C0, symBinAddr: 0x100002808, symSize: 0x45C }
-  - { offsetInCU: 0x31A, offset: 0x31A, size: 0x8, addend: 0x0, symName: _handle_write_command, symObjAddr: 0x91C, symBinAddr: 0x100002C64, symSize: 0x5F0 }
-  - { offsetInCU: 0x415, offset: 0x415, size: 0x8, addend: 0x0, symName: __OSSwapInt16, symObjAddr: 0xF0C, symBinAddr: 0x100003254, symSize: 0x24 }
-  - { offsetInCU: 0x43D, offset: 0x43D, size: 0x8, addend: 0x0, symName: _main, symObjAddr: 0xF30, symBinAddr: 0x100003278, symSize: 0x420 }
+  - { offsetInCU: 0x26, offset: 0x26, size: 0x8, addend: 0x0, symName: _handle_sigint, symObjAddr: 0x0, symBinAddr: 0x100001948, symSize: 0x58 }
+  - { offsetInCU: 0x3F, offset: 0x3F, size: 0x8, addend: 0x0, symName: _client_running, symObjAddr: 0x1B04, symBinAddr: 0x100008000, symSize: 0x0 }
+  - { offsetInCU: 0x91, offset: 0x91, size: 0x8, addend: 0x0, symName: _nm_sock_fd, symBinAddr: 0x100008068, symSize: 0x0 }
+  - { offsetInCU: 0xA6, offset: 0xA6, size: 0x8, addend: 0x0, symName: _current_username, symBinAddr: 0x100008004, symSize: 0x0 }
+  - { offsetInCU: 0xF5, offset: 0xF5, size: 0x8, addend: 0x0, symName: _handle_sigint, symObjAddr: 0x0, symBinAddr: 0x100001948, symSize: 0x58 }
+  - { offsetInCU: 0x119, offset: 0x119, size: 0x8, addend: 0x0, symName: _log_message, symObjAddr: 0x58, symBinAddr: 0x1000019A0, symSize: 0x90 }
+  - { offsetInCU: 0x167, offset: 0x167, size: 0x8, addend: 0x0, symName: _read_server_response, symObjAddr: 0xE8, symBinAddr: 0x100001A30, symSize: 0xE8 }
+  - { offsetInCU: 0x199, offset: 0x199, size: 0x8, addend: 0x0, symName: _command_loop, symObjAddr: 0x1D0, symBinAddr: 0x100001B18, symSize: 0x368 }
+  - { offsetInCU: 0x288, offset: 0x288, size: 0x8, addend: 0x0, symName: _handle_read_command, symObjAddr: 0x538, symBinAddr: 0x100001E80, symSize: 0x45C }
+  - { offsetInCU: 0x360, offset: 0x360, size: 0x8, addend: 0x0, symName: _handle_write_command, symObjAddr: 0x994, symBinAddr: 0x1000022DC, symSize: 0x64C }
+  - { offsetInCU: 0x47B, offset: 0x47B, size: 0x8, addend: 0x0, symName: _handle_stream_command, symObjAddr: 0xFE0, symBinAddr: 0x100002928, symSize: 0x398 }
+  - { offsetInCU: 0x550, offset: 0x550, size: 0x8, addend: 0x0, symName: _handle_undo_command, symObjAddr: 0x1378, symBinAddr: 0x100002CC0, symSize: 0x2F4 }
+  - { offsetInCU: 0x607, offset: 0x607, size: 0x8, addend: 0x0, symName: __OSSwapInt16, symObjAddr: 0x166C, symBinAddr: 0x100002FB4, symSize: 0x24 }
+  - { offsetInCU: 0x62F, offset: 0x62F, size: 0x8, addend: 0x0, symName: _main, symObjAddr: 0x1690, symBinAddr: 0x100002FD8, symSize: 0x474 }
 ...

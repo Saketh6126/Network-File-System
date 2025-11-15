@@ -1,17 +1,26 @@
-# Distributed File System - Network File System (NFS)[![Review Assignment Due Date](https://classroom.github.com/assets/deadline-readme-button-22041afd0340ce965d47ae6ef1cefeee28c7c493a6346c4f15d667ab976d596c.svg)](https://classroom.github.com/a/0ek2UV58)
-
+[![Review Assignment Due Date](https://classroom.github.com/assets/deadline-readme-button-22041afd0340ce965d47ae6ef1cefeee28c7c493a6346c4f15d667ab976d596c.svg)](https://classroom.github.com/a/0ek2UV58)
+# Distributed File System - Network File System (NFS)
 
 A multi-threaded distributed file system implementation in C with support for concurrent file operations, sentence-level locking, and real-time statistics tracking.
 
 ## Features
 
+### Core Operations
 - **Multi-threaded Architecture**: Name Server and Storage Servers handle multiple concurrent connections
+- **File Access Control**: Owner-based permissions with granular read/write access management
+- **Access Control Lists (ACLs)**: Per-file permission management for multiple users
 - **Sentence-Level Locking**: Prevents concurrent writes to the same sentence while allowing parallel writes to different sentences
 - **Incremental Write Operations**: Real-time temp file updates visible during write operations
 - **Atomic File Operations**: Uses temporary files and atomic rename for data integrity
 - **Persistent Metadata**: Maintains user and file information across restarts
 - **Real-time Statistics**: Tracks word count, character count, and modification timestamps
 - **Independent Storage**: Each storage server maintains its own isolated storage directory
+
+### Advanced Features ⭐ NEW
+- **🔄 Undo Support**: Single-level undo to revert the last change made to any file (file-specific, not user-specific)
+- **📺 Streaming**: Word-by-word streaming with 0.1s delay for dynamic content viewing
+- **⚙️ Remote Execution**: Execute file contents as shell commands on the Name Server with output piped to client
+- **🗑️ File Deletion**: Owner-only file deletion with automatic metadata cleanup
 
 ## System Architecture
 
@@ -136,11 +145,18 @@ Enter your username and press Enter. You'll see:
 Welcome, <username>!
 Available commands:
   LIST                          - List all users
-  VIEW                          - List all files
+  VIEW [-a] [-l]                - List all files (flags: -a=all, -l=details)
   CREATE <file>                 - Create a new file
   READ <file>                   - Read file content
   WRITE <file> <sentence_idx>   - Write to file at sentence/word position
                                   (type 'ETIRW' on new line to finish)
+  STREAM <file>                 - Stream file content word-by-word ⭐ NEW
+  UNDO <file>                   - Undo last change to file ⭐ NEW
+  DELETE <file>                 - Delete a file (owner only) ⭐ NEW
+  EXEC <file>                   - Execute file content as shell commands ⭐ NEW
+  INFO <file>                   - Get file information
+  ADDACCESS -R/-W <file> <user> - Grant read/write access
+  REMACCESS <file> <user>       - Remove access
   exit                          - Exit client
 
 <username> > 
@@ -349,6 +365,377 @@ Hello beautiful world
 - **Lock Release**: Automatic lock release on ETIRW or disconnect
 
 ---
+
+### 6. ADDACCESS - Grant File Access
+
+Grant read or write access to a file you own. Only the file owner can grant access.
+
+**Syntax:**
+```
+ADDACCESS [-R|-W] <filename> <username>
+```
+
+**Flags:**
+- `-R` : Grant read-only access (default)
+- `-W` : Grant read and write access
+
+**Examples:**
+
+**Grant read-only access:**
+```
+ALICE > ADDACCESS -R report.txt BOB
+Access granted: 'BOB' now has R access to 'report.txt'.
+```
+
+**Grant read-write access:**
+```
+ALICE > ADDACCESS -W project.txt CHARLIE
+Access granted: 'CHARLIE' now has RW access to 'project.txt'.
+```
+
+**Default (no flag = read-only):**
+```
+ALICE > ADDACCESS notes.txt BOB
+Access granted: 'BOB' now has R access to 'notes.txt'.
+```
+
+**Notes:**
+- Only the file owner can grant access
+- Owner always retains full access (RW)
+- `-W` (write) access automatically includes read access (RW)
+- Access is stored in the Access Control List (ACL)
+- Target user must exist in the system
+
+---
+
+### 7. REMACCESS - Remove File Access
+
+Remove a user's access to a file you own.
+
+**Syntax:**
+```
+REMACCESS <filename> <username>
+```
+
+**Example:**
+```
+ALICE > REMACCESS report.txt BOB
+Access removed: 'BOB' no longer has access to 'report.txt'.
+```
+
+**Notes:**
+- Only the file owner can remove access
+- Cannot remove the owner's own access
+- Removes all access permissions (both read and write)
+- User will no longer see the file in their VIEW list
+
+---
+
+### 8. INFO - Display File Metadata
+
+Display comprehensive information about a file, including access control list.
+
+**Syntax:**
+```
+INFO <filename>
+```
+
+**Example:**
+```
+ALICE > INFO report.txt
+File Information for 'report.txt':
+  Owner: ALICE
+  Created: 2024-01-10 14:30:45
+  Last Modified: 2024-01-10 15:22:18 (by ALICE)
+  Word Count: 150
+  Character Count: 823
+  Size: 823 bytes
+  Storage Server(s): 9001, 9002
+  Access Control List:
+    ALICE: RW
+    BOB: R
+    CHARLIE: RW
+```
+
+**Notes:**
+- Shows complete file metadata
+- Displays all users with access and their permission levels
+- R = Read-only access
+- RW = Read and write access
+- Only users with access to the file can view its info
+
+---
+
+### 9. UNDO - Revert Last Change
+
+Reverts the most recent modification to a file. This is file-specific, not user-specific.
+
+**Syntax:**
+```
+UNDO <filename>
+```
+
+**Example:**
+```
+ALICE > WRITE report.txt 0
+0 sudo rm -rf /
+ETIRW
+Write Successful!
+
+ALICE > READ report.txt
+sudo rm -rf /
+
+BOB > UNDO report.txt
+Undo Successful!
+
+BOB > READ report.txt
+rm -rf /
+```
+
+**Notes:**
+- Requires write access to the file
+- Only one level of undo is supported (reverts to the previous version)
+- Undo is file-specific, not user-specific (any user with write access can undo any user's changes)
+- The backup is maintained by the storage server
+- Backup is created automatically before each WRITE operation
+
+---
+
+### 10. STREAM - Stream File Content
+
+Displays file content word-by-word with a 0.1 second delay between each word, simulating a streaming effect.
+
+**Syntax:**
+```
+STREAM <filename>
+```
+
+**Example:**
+```
+ALICE > STREAM report.txt
+Streaming content from report.txt...
+
+OSN assignments are so fun!
+
+I love doing them. Wish we had more of them.
+
+--- Stream Complete ---
+```
+
+**Notes:**
+- Requires read access to the file
+- Words are displayed with 0.1 second (100ms) delay between each word
+- Creates a direct connection to the storage server
+- If the storage server goes down mid-streaming, an error is displayed
+- Useful for viewing long documents in a dynamic manner
+
+---
+
+### 11. EXEC - Execute File as Shell Commands
+
+Executes the content of a file as shell commands on the Name Server. The output is piped back to the client.
+
+**Syntax:**
+```
+EXEC <filename>
+```
+
+**Example:**
+
+Suppose `commands.txt` contains:
+```
+echo "Running diagnostics..."
+ls
+echo "Done!"
+```
+
+Then:
+```
+ALICE > EXEC commands.txt
+
+--- Executing commands.txt ---
+Running diagnostics...
+client
+client.c
+logger.h
+Makefile
+name_server
+name_server.c
+README.md
+storage_server
+storage_server.c
+Done!
+
+--- Execution Complete ---
+```
+
+**Notes:**
+- Requires read access to the file
+- Execution happens on the **Name Server** (not client or storage server)
+- Output is piped back to the client interface
+- All standard shell commands are supported
+- Use with caution - commands are executed with Name Server's privileges
+- Useful for running diagnostic scripts or automated tasks
+
+---
+
+### 12. DELETE - Delete a File
+
+Allows the file owner to permanently delete a file from the system. All associated metadata and backups are removed.
+
+**Syntax:**
+```
+DELETE <filename>
+```
+
+**Example:**
+```
+ALICE > VIEW
+--> report.txt
+--> notes.txt
+--> draft.txt
+
+ALICE > DELETE draft.txt
+File 'draft.txt' deleted successfully!
+
+ALICE > VIEW
+--> report.txt
+--> notes.txt
+```
+
+**Access Control:**
+```
+BOB > DELETE report.txt
+ERROR: Only the owner can delete files
+
+# Only the owner (ALICE) can delete
+```
+
+**Notes:**
+- Only the file **owner** can delete files
+- Deletion removes:
+  - The file from Storage Server
+  - The backup (.bak) file
+  - The entry from files.dat metadata
+- Non-owners attempting deletion receive an error
+- Deleted files cannot be recovered
+- All users' access to the file is automatically revoked
+
+---
+
+### 12. EXIT - Exit Client
+
+Closes the client connection gracefully.
+
+**Syntax:**
+```
+exit
+```
+
+**Example:**
+```
+ALICE > exit
+[Thu Nov 13 19:30:00 2025] [INFO] 'exit' command received. Shutting down.
+[Thu Nov 13 19:30:00 2025] [INFO] Client shutdown complete.
+```
+
+---
+
+## Access Control Examples
+
+### Scenario 1: File Creation and Access Control
+
+**User ALICE creates a file:**
+```
+ALICE > CREATE report.txt
+File 'report.txt' created successfully.
+```
+
+**Only ALICE can see it initially:**
+```
+ALICE > VIEW
+---> report.txt
+
+BOB > VIEW
+No files in system.
+```
+
+**ALICE grants read access to BOB:**
+```
+ALICE > ADDACCESS -R report.txt BOB
+Access granted: 'BOB' now has R access to 'report.txt'.
+```
+
+**BOB can now see and read the file:**
+```
+BOB > VIEW
+---> report.txt
+
+BOB > READ report.txt
+--- File Content: report.txt ---
+(content)
+--- End of File ---
+```
+
+**BOB tries to write (fails - read-only):**
+```
+BOB > WRITE report.txt 0
+ERROR: You don't have write access to this file.
+```
+
+**ALICE grants write access:**
+```
+ALICE > ADDACCESS -W report.txt BOB
+Access granted: 'BOB' now has RW access to 'report.txt'.
+```
+
+**BOB can now write:**
+```
+BOB > WRITE report.txt 0
+Lock acquired! You can now edit sentence 0.
+0 BOB's contribution here
+ETIRW
+Write Successful!
+```
+
+### Scenario 2: Viewing Files with Different Access Levels
+
+**Setup:**
+- ALICE owns: `report.txt`, `private.txt`
+- BOB owns: `data.txt`
+- ALICE has access to `data.txt`
+
+**ALICE's view (default - only files she has access to):**
+```
+ALICE > VIEW
+---> report.txt
+---> private.txt
+---> data.txt
+```
+
+**ALICE's view (all files):**
+```
+ALICE > VIEW -a
+---> report.txt (Owner: ALICE)
+---> private.txt (Owner: ALICE)
+---> data.txt (Owner: BOB)
+```
+
+**BOB's view:**
+```
+BOB > VIEW
+---> data.txt
+```
+
+**BOB tries to access ALICE's private file:**
+```
+BOB > READ private.txt
+ERROR: You don't have read access to this file.
+```
+
+---
+
+## Usage Examples
 
 ### 6. Concurrent Write Protection
 

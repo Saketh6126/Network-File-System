@@ -1,2 +1,3 @@
 *.dat
-ss_storage
+ss_storage*
+*.dSYM

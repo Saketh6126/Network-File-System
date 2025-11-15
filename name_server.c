@@ -52,6 +52,10 @@ typedef struct {
     long modified_time;
     int word_count;
     int char_count;
+    int size;
+    long last_access_time;
+    char last_access_user[100];
+    char acl[MAX_BUFFER]; // Format: "user1:RW;user2:R;user3:RW"
 } FileMetadata;
 
 // Global variable to control server shutdown
@@ -116,7 +120,7 @@ void add_user_to_persistence(const char* username) {
 }
 
 // Appends a new file-to-SS mapping to 'files.dat'
-// Format: filename,ss_port1,ss_port2,owner,created_time,word_count,char_count
+// Format: filename,ss_port1,ss_port2,owner,created_time,word_count,char_count,size,last_access_time,last_access_user,acl
 void add_file_to_persistence(const char* filename, int ss_port1, int ss_port2, const char* owner) {
     pthread_mutex_lock(&file_list_mutex); // Lock before writing
 
@@ -129,17 +133,446 @@ void add_file_to_persistence(const char* filename, int ss_port1, int ss_port2, c
     
     long current_time = time(NULL);
     
+    // Initialize ACL with owner having RW access
+    char acl[MAX_BUFFER];
+    snprintf(acl, sizeof(acl), "%s:RW", owner);
+    
     // As per project spec, we often need replicas. We'll store two.
     // If only one SS is available, ss_port2 will be -1.
     if (ss_port2 == -1) {
-        fprintf(file, "%s,%d,%s,%ld,0,0\n", filename, ss_port1, owner, current_time);
+        fprintf(file, "%s,%d,%s,%ld,0,0,0,%ld,%s,%s\n", 
+                filename, ss_port1, owner, current_time, current_time, owner, acl);
     } else {
         // We store both assigned ports
-        fprintf(file, "%s,%d,%d,%s,%ld,0,0\n", filename, ss_port1, ss_port2, owner, current_time);
+        fprintf(file, "%s,%d,%d,%s,%ld,0,0,0,%ld,%s,%s\n", 
+                filename, ss_port1, ss_port2, owner, current_time, current_time, owner, acl);
     }
     fclose(file);
     
     pthread_mutex_unlock(&file_list_mutex); // Unlock after writing
+}
+
+// ==================== ACL Helper Functions ====================
+
+// Check if user has read access to file (returns 1 if yes, 0 if no)
+int has_read_access(const char* filename, const char* username) {
+    pthread_mutex_lock(&file_list_mutex);
+    
+    FILE* file = fopen("files.dat", "r");
+    if (!file) {
+        pthread_mutex_unlock(&file_list_mutex);
+        return 0;
+    }
+    
+    char line[MAX_BUFFER];
+    while (fgets(line, sizeof(line), file)) {
+        char stored_filename[256], owner[100], acl[MAX_BUFFER];
+        int port1, port2;
+        long created, word_count, char_count, size, last_access;
+        char last_user[100];
+        
+        // Parse line (handle both formats)
+        int matches = sscanf(line, "%255[^,],%d,%d,%99[^,],%ld,%ld,%ld,%ld,%ld,%99[^,],%[^\n]",
+                           stored_filename, &port1, &port2, owner, &created, 
+                           &word_count, &char_count, &size, &last_access, last_user, acl);
+        
+        if (matches < 11) {
+            matches = sscanf(line, "%255[^,],%d,%99[^,],%ld,%ld,%ld,%ld,%ld,%99[^,],%[^\n]",
+                           stored_filename, &port1, owner, &created, 
+                           &word_count, &char_count, &size, &last_access, last_user, acl);
+        }
+        
+        if (strcmp(stored_filename, filename) == 0) {
+            fclose(file);
+            pthread_mutex_unlock(&file_list_mutex);
+            
+            // Owner always has access
+            if (strcmp(owner, username) == 0) return 1;
+            
+            // Check ACL
+            char acl_copy[MAX_BUFFER];
+            strncpy(acl_copy, acl, sizeof(acl_copy) - 1);
+            acl_copy[sizeof(acl_copy) - 1] = '\0';
+            
+            char* token = strtok(acl_copy, ";");
+            while (token) {
+                char user[100], perms[10];
+                if (sscanf(token, "%99[^:]:%9s", user, perms) == 2) {
+                    if (strcmp(user, username) == 0) {
+                        // Has R or RW access
+                        if (strchr(perms, 'R') != NULL) return 1;
+                    }
+                }
+                token = strtok(NULL, ";");
+            }
+            return 0;
+        }
+    }
+    
+    fclose(file);
+    pthread_mutex_unlock(&file_list_mutex);
+    return 0;
+}
+
+// Check if user has write access to file (returns 1 if yes, 0 if no)
+int has_write_access(const char* filename, const char* username) {
+    pthread_mutex_lock(&file_list_mutex);
+    
+    FILE* file = fopen("files.dat", "r");
+    if (!file) {
+        pthread_mutex_unlock(&file_list_mutex);
+        return 0;
+    }
+    
+    char line[MAX_BUFFER];
+    while (fgets(line, sizeof(line), file)) {
+        char stored_filename[256], owner[100], acl[MAX_BUFFER];
+        int port1, port2;
+        long created, word_count, char_count, size, last_access;
+        char last_user[100];
+        
+        int matches = sscanf(line, "%255[^,],%d,%d,%99[^,],%ld,%ld,%ld,%ld,%ld,%99[^,],%[^\n]",
+                           stored_filename, &port1, &port2, owner, &created, 
+                           &word_count, &char_count, &size, &last_access, last_user, acl);
+        
+        if (matches < 11) {
+            matches = sscanf(line, "%255[^,],%d,%99[^,],%ld,%ld,%ld,%ld,%ld,%99[^,],%[^\n]",
+                           stored_filename, &port1, owner, &created, 
+                           &word_count, &char_count, &size, &last_access, last_user, acl);
+        }
+        
+        if (strcmp(stored_filename, filename) == 0) {
+            fclose(file);
+            pthread_mutex_unlock(&file_list_mutex);
+            
+            // Owner always has write access
+            if (strcmp(owner, username) == 0) return 1;
+            
+            // Check ACL for W permission
+            char acl_copy[MAX_BUFFER];
+            strncpy(acl_copy, acl, sizeof(acl_copy) - 1);
+            acl_copy[sizeof(acl_copy) - 1] = '\0';
+            
+            char* token = strtok(acl_copy, ";");
+            while (token) {
+                char user[100], perms[10];
+                if (sscanf(token, "%99[^:]:%9s", user, perms) == 2) {
+                    if (strcmp(user, username) == 0) {
+                        // Must have W access (which implies RW)
+                        if (strchr(perms, 'W') != NULL) return 1;
+                    }
+                }
+                token = strtok(NULL, ";");
+            }
+            return 0;
+        }
+    }
+    
+    fclose(file);
+    pthread_mutex_unlock(&file_list_mutex);
+    return 0;
+}
+
+// Add or update ACL entry for a user on a file
+// mode: "R" for read-only, "RW" for read-write
+// Returns 1 on success, 0 on failure
+int add_acl_entry(const char* filename, const char* username, const char* mode) {
+    pthread_mutex_lock(&file_list_mutex);
+    
+    FILE* file = fopen("files.dat", "r");
+    if (!file) {
+        pthread_mutex_unlock(&file_list_mutex);
+        return 0;
+    }
+    
+    char (*lines)[MAX_BUFFER] = malloc(1000 * sizeof(*lines));
+    if (!lines) {
+        fclose(file);
+        pthread_mutex_unlock(&file_list_mutex);
+        return 0;
+    }
+    
+    int line_count = 0;
+    int found = 0;
+    
+    while (fgets(lines[line_count], MAX_BUFFER, file) && line_count < 1000) {
+        char stored_filename[256], owner[100], acl[MAX_BUFFER];
+        int port1, port2;
+        long created, word_count, char_count, size, last_access;
+        char last_user[100];
+        
+        int matches = sscanf(lines[line_count], "%255[^,],%d,%d,%99[^,],%ld,%ld,%ld,%ld,%ld,%99[^,],%[^\n]",
+                           stored_filename, &port1, &port2, owner, &created, 
+                           &word_count, &char_count, &size, &last_access, last_user, acl);
+        
+        if (matches < 11) {
+            matches = sscanf(lines[line_count], "%255[^,],%d,%99[^,],%ld,%ld,%ld,%ld,%ld,%99[^,],%[^\n]",
+                           stored_filename, &port1, owner, &created, 
+                           &word_count, &char_count, &size, &last_access, last_user, acl);
+            port2 = -1;
+        }
+        
+        if (strcmp(stored_filename, filename) == 0) {
+            found = 1;
+            
+            // Build new ACL
+            char new_acl[MAX_BUFFER] = "";
+            int user_found = 0;
+            
+            // Parse existing ACL
+            char acl_copy[MAX_BUFFER];
+            strncpy(acl_copy, acl, sizeof(acl_copy) - 1);
+            acl_copy[sizeof(acl_copy) - 1] = '\0';
+            
+            char* token = strtok(acl_copy, ";");
+            while (token) {
+                char user[100], perms[10];
+                if (sscanf(token, "%99[^:]:%9s", user, perms) == 2) {
+                    if (strcmp(user, username) == 0) {
+                        // Update existing entry
+                        user_found = 1;
+                        if (strlen(new_acl) > 0) strcat(new_acl, ";");
+                        strcat(new_acl, username);
+                        strcat(new_acl, ":");
+                        strcat(new_acl, mode);
+                    } else {
+                        // Keep existing entry
+                        if (strlen(new_acl) > 0) strcat(new_acl, ";");
+                        strcat(new_acl, user);
+                        strcat(new_acl, ":");
+                        strcat(new_acl, perms);
+                    }
+                }
+                token = strtok(NULL, ";");
+            }
+            
+            // If user not found, add new entry
+            if (!user_found) {
+                if (strlen(new_acl) > 0) strcat(new_acl, ";");
+                strcat(new_acl, username);
+                strcat(new_acl, ":");
+                strcat(new_acl, mode);
+            }
+            
+            // Reconstruct line
+            if (port2 == -1) {
+                snprintf(lines[line_count], MAX_BUFFER, "%s,%d,%s,%ld,%ld,%ld,%ld,%ld,%s,%s\n",
+                        stored_filename, port1, owner, created, word_count, char_count, 
+                        size, last_access, last_user, new_acl);
+            } else {
+                snprintf(lines[line_count], MAX_BUFFER, "%s,%d,%d,%s,%ld,%ld,%ld,%ld,%ld,%s,%s\n",
+                        stored_filename, port1, port2, owner, created, word_count, char_count, 
+                        size, last_access, last_user, new_acl);
+            }
+        }
+        line_count++;
+    }
+    fclose(file);
+    
+    if (!found) {
+        free(lines);
+        pthread_mutex_unlock(&file_list_mutex);
+        return 0;
+    }
+    
+    // Write back
+    file = fopen("files.dat", "w");
+    if (!file) {
+        free(lines);
+        pthread_mutex_unlock(&file_list_mutex);
+        return 0;
+    }
+    
+    for (int i = 0; i < line_count; i++) {
+        fputs(lines[i], file);
+    }
+    fclose(file);
+    free(lines);
+    pthread_mutex_unlock(&file_list_mutex);
+    return 1;
+}
+
+// Remove ACL entry for a user on a file
+// Returns 1 on success, 0 on failure
+int remove_acl_entry(const char* filename, const char* username, const char* owner) {
+    // Cannot remove owner's access
+    if (strcmp(username, owner) == 0) {
+        return 0;
+    }
+    
+    pthread_mutex_lock(&file_list_mutex);
+    
+    FILE* file = fopen("files.dat", "r");
+    if (!file) {
+        pthread_mutex_unlock(&file_list_mutex);
+        return 0;
+    }
+    
+    char (*lines)[MAX_BUFFER] = malloc(1000 * sizeof(*lines));
+    if (!lines) {
+        fclose(file);
+        pthread_mutex_unlock(&file_list_mutex);
+        return 0;
+    }
+    
+    int line_count = 0;
+    int found = 0;
+    
+    while (fgets(lines[line_count], MAX_BUFFER, file) && line_count < 1000) {
+        char stored_filename[256], file_owner[100], acl[MAX_BUFFER];
+        int port1, port2;
+        long created, word_count, char_count, size, last_access;
+        char last_user[100];
+        
+        int matches = sscanf(lines[line_count], "%255[^,],%d,%d,%99[^,],%ld,%ld,%ld,%ld,%ld,%99[^,],%[^\n]",
+                           stored_filename, &port1, &port2, file_owner, &created, 
+                           &word_count, &char_count, &size, &last_access, last_user, acl);
+        
+        if (matches < 11) {
+            matches = sscanf(lines[line_count], "%255[^,],%d,%99[^,],%ld,%ld,%ld,%ld,%ld,%99[^,],%[^\n]",
+                           stored_filename, &port1, file_owner, &created, 
+                           &word_count, &char_count, &size, &last_access, last_user, acl);
+            port2 = -1;
+        }
+        
+        if (strcmp(stored_filename, filename) == 0) {
+            found = 1;
+            
+            // Build new ACL without the specified user
+            char new_acl[MAX_BUFFER] = "";
+            
+            char acl_copy[MAX_BUFFER];
+            strncpy(acl_copy, acl, sizeof(acl_copy) - 1);
+            acl_copy[sizeof(acl_copy) - 1] = '\0';
+            
+            char* token = strtok(acl_copy, ";");
+            while (token) {
+                char user[100], perms[10];
+                if (sscanf(token, "%99[^:]:%9s", user, perms) == 2) {
+                    if (strcmp(user, username) != 0) {
+                        // Keep this entry
+                        if (strlen(new_acl) > 0) strcat(new_acl, ";");
+                        strcat(new_acl, user);
+                        strcat(new_acl, ":");
+                        strcat(new_acl, perms);
+                    }
+                }
+                token = strtok(NULL, ";");
+            }
+            
+            // Reconstruct line
+            if (port2 == -1) {
+                snprintf(lines[line_count], MAX_BUFFER, "%s,%d,%s,%ld,%ld,%ld,%ld,%ld,%s,%s\n",
+                        stored_filename, port1, file_owner, created, word_count, char_count, 
+                        size, last_access, last_user, new_acl);
+            } else {
+                snprintf(lines[line_count], MAX_BUFFER, "%s,%d,%d,%s,%ld,%ld,%ld,%ld,%ld,%s,%s\n",
+                        stored_filename, port1, port2, file_owner, created, word_count, char_count, 
+                        size, last_access, last_user, new_acl);
+            }
+        }
+        line_count++;
+    }
+    fclose(file);
+    
+    if (!found) {
+        free(lines);
+        pthread_mutex_unlock(&file_list_mutex);
+        return 0;
+    }
+    
+    // Write back
+    file = fopen("files.dat", "w");
+    if (!file) {
+        free(lines);
+        pthread_mutex_unlock(&file_list_mutex);
+        return 0;
+    }
+    
+    for (int i = 0; i < line_count; i++) {
+        fputs(lines[i], file);
+    }
+    fclose(file);
+    free(lines);
+    pthread_mutex_unlock(&file_list_mutex);
+    return 1;
+}
+
+// Get file metadata (returns 1 if found, 0 if not)
+int get_file_metadata(const char* filename, FileMetadata* meta) {
+    pthread_mutex_lock(&file_list_mutex);
+    
+    FILE* file = fopen("files.dat", "r");
+    if (!file) {
+        pthread_mutex_unlock(&file_list_mutex);
+        return 0;
+    }
+    
+    char line[MAX_BUFFER];
+    while (fgets(line, sizeof(line), file)) {
+        char stored_filename[256];
+        int port1, port2;
+        
+        int matches = sscanf(line, "%255[^,],%d,%d,%99[^,],%ld,%d,%d,%d,%ld,%99[^,],%[^\n]",
+                           stored_filename, &port1, &port2, meta->owner, &meta->created_time, 
+                           &meta->word_count, &meta->char_count, &meta->size, 
+                           &meta->last_access_time, meta->last_access_user, meta->acl);
+        
+        if (matches < 11) {
+            matches = sscanf(line, "%255[^,],%d,%99[^,],%ld,%d,%d,%d,%ld,%99[^,],%[^\n]",
+                           stored_filename, &port1, meta->owner, &meta->created_time, 
+                           &meta->word_count, &meta->char_count, &meta->size,
+                           &meta->last_access_time, meta->last_access_user, meta->acl);
+            meta->ss_port2 = -1;
+        } else {
+            meta->ss_port2 = port2;
+        }
+        
+        if (strcmp(stored_filename, filename) == 0) {
+            strncpy(meta->filename, filename, sizeof(meta->filename) - 1);
+            meta->filename[sizeof(meta->filename) - 1] = '\0';
+            meta->ss_port1 = port1;
+            fclose(file);
+            pthread_mutex_unlock(&file_list_mutex);
+            return 1;
+        }
+    }
+    
+    fclose(file);
+    pthread_mutex_unlock(&file_list_mutex);
+    return 0;
+}
+
+// Get owner of a file
+int get_file_owner(const char* filename, char* owner) {
+    pthread_mutex_lock(&file_list_mutex);
+    
+    FILE* file = fopen("files.dat", "r");
+    if (!file) {
+        pthread_mutex_unlock(&file_list_mutex);
+        return 0;
+    }
+    
+    char line[MAX_BUFFER];
+    while (fgets(line, sizeof(line), file)) {
+        char stored_filename[256], stored_owner[100];
+        
+        // Just extract filename and owner
+        if (sscanf(line, "%255[^,],%*d,%*d,%99[^,]", stored_filename, stored_owner) >= 2 ||
+            sscanf(line, "%255[^,],%*d,%99[^,]", stored_filename, stored_owner) >= 2) {
+            if (strcmp(stored_filename, filename) == 0) {
+                strncpy(owner, stored_owner, 99);
+                owner[99] = '\0';
+                fclose(file);
+                pthread_mutex_unlock(&file_list_mutex);
+                return 1;
+            }
+        }
+    }
+    
+    fclose(file);
+    pthread_mutex_unlock(&file_list_mutex);
+    return 0;
 }
 
 // Update file statistics in files.dat
@@ -221,68 +654,58 @@ void update_file_stats(const char* filename, int word_count, int char_count, lon
         log_message("DEBUG", log_buf);
         
         // Parse based on comma count
-        // Old format: filename,port1,port2,owner,timestamp (4 commas)
-        // OR: filename,port1,owner,timestamp (3 commas)
-        // New format: filename,port1,port2,owner,timestamp,words,chars (6 commas)
-        // OR: filename,port1,owner,timestamp,words,chars (5 commas)
+        // Current format: filename,port,owner,created,words,chars,size,last_access,last_user,acl (9 commas)
+        // Legacy format: filename,port1,port2,owner,timestamp,words,chars (6 commas)
         
         char filename_buf[256] = "";
-        char port1_buf[20] = "";
-        char port2_buf[20] = "";
+        char port_buf[20] = "";
         char owner_buf[100] = "";
+        char acl_buf[MAX_BUFFER] = "";
         long created_time = modified_time;
-        int has_port2 = 0;
+        long last_access = modified_time;
+        char last_user[100] = "";
+        int old_words = 0;
+        int old_chars = 0;
+        int old_size = 0;
         
         int parsed_ok = 0;
         
-        if (comma_count == 4 || comma_count == 6) {
-            // Has port2: filename,port1,port2,owner,timestamp[,words,chars]
-            int n = sscanf(temp, "%255[^,],%19[^,],%19[^,],%99[^,],%ld",
-                   filename_buf, port1_buf, port2_buf, owner_buf, &created_time);
-            has_port2 = 1;
-            parsed_ok = (n >= 5);
-            snprintf(log_buf, sizeof(log_buf), "Parsed with port2: n=%d, fn=%s, p1=%s, p2=%s, own=%s, time=%ld", 
-                     n, filename_buf, port1_buf, port2_buf, owner_buf, created_time);
-            log_message("DEBUG", log_buf);
-        } else if (comma_count == 3 || comma_count == 5) {
-            // No port2: filename,port1,owner,timestamp[,words,chars]
-            int n = sscanf(temp, "%255[^,],%19[^,],%99[^,],%ld",
-                   filename_buf, port1_buf, owner_buf, &created_time);
-            has_port2 = 0;
-            parsed_ok = (n >= 4);
-            snprintf(log_buf, sizeof(log_buf), "Parsed without port2: n=%d, fn=%s, p1=%s, own=%s, time=%ld", 
-                     n, filename_buf, port1_buf, owner_buf, created_time);
+        if (comma_count == 9) {
+            // Current format: filename,port,owner,created,words,chars,size,last_access,last_user,acl
+            int n = sscanf(temp, "%255[^,],%19[^,],%99[^,],%ld,%d,%d,%d,%ld,%99[^,],%[^\n]",
+                   filename_buf, port_buf, owner_buf, &created_time, 
+                   &old_words, &old_chars, &old_size, &last_access, last_user, acl_buf);
+            parsed_ok = (n >= 10);
+            snprintf(log_buf, sizeof(log_buf), "Parsed current format: n=%d, fn=%s, port=%s", 
+                     n, filename_buf, port_buf);
             log_message("DEBUG", log_buf);
         } else {
-            // Unknown format, skip update
+            // Unknown or legacy format - log error
             snprintf(log_buf, sizeof(log_buf), "Unknown format with %d commas", comma_count);
             log_message("ERROR", log_buf);
+            free(lines);
             pthread_mutex_unlock(&file_list_mutex);
             return;
         }
         
         if (!parsed_ok) {
             log_message("ERROR", "Failed to parse line");
+            free(lines);
             pthread_mutex_unlock(&file_list_mutex);
             return;
         }
         
         log_message("DEBUG", "About to reconstruct line");
         
-        // Reconstruct line with updated stats
-        int snprintf_result = 0;
-        if (has_port2) {
-            snprintf_result = snprintf(lines[found_idx], MAX_BUFFER, "%s,%s,%s,%s,%ld,%d,%d",
-                    filename_buf, port1_buf, port2_buf, owner_buf, 
-                    modified_time, word_count, char_count);
-        } else {
-            snprintf_result = snprintf(lines[found_idx], MAX_BUFFER, "%s,%s,%s,%ld,%d,%d",
-                    filename_buf, port1_buf, owner_buf, 
-                    modified_time, word_count, char_count);
-        }
+        // Reconstruct line with updated stats (keep all fields)
+        // Format: filename,port,owner,created,words,chars,size,last_access,last_user,acl
+        int bytes_written = word_count + char_count; // Approximate size
+        int snprintf_result = snprintf(lines[found_idx], MAX_BUFFER, 
+                "%s,%s,%s,%ld,%d,%d,%d,%ld,%s,%s",
+                filename_buf, port_buf, owner_buf, created_time,
+                word_count, char_count, bytes_written,
+                modified_time, owner_buf, acl_buf);  // Use owner as last_user
         
-        snprintf(log_buf, sizeof(log_buf), "snprintf result: %d, new line: %s", snprintf_result, lines[found_idx]);
-        log_message("DEBUG", log_buf);
         snprintf(log_buf, sizeof(log_buf), "snprintf result: %d, new line: %s", snprintf_result, lines[found_idx]);
         log_message("DEBUG", log_buf);
     }
@@ -602,40 +1025,63 @@ void* handle_connection(void* arg) {
                         char temp_line[MAX_BUFFER];
                         strcpy(temp_line, line);
 
-                        // Parse: filename,ss_port1[,ss_port2],owner,timestamp,word_count,char_count
-                        char* filename = strtok(temp_line, ",");
-                        char* port1_str = strtok(NULL, ",");
-                        char* next_token = strtok(NULL, ",");
-
-                        if (filename == NULL || port1_str == NULL) {
-                            continue;
+                        // Parse: filename,port1[,port2],owner,created,word_count,char_count,size,last_access,last_user,acl
+                        char filename[256], owner[100], acl[MAX_BUFFER];
+                        int port1, port2;
+                        long created, word_count, char_count, size, last_access;
+                        char last_user[100];
+                        
+                        int matches = sscanf(line, "%255[^,],%d,%d,%99[^,],%ld,%ld,%ld,%ld,%ld,%99[^,],%[^\n]",
+                                           filename, &port1, &port2, owner, &created, 
+                                           &word_count, &char_count, &size, &last_access, last_user, acl);
+                        
+                        if (matches < 11) {
+                            // Try old format or format without port2
+                            matches = sscanf(line, "%255[^,],%d,%99[^,],%ld,%ld,%ld,%ld,%ld,%99[^,],%[^\n]",
+                                           filename, &port1, owner, &created, 
+                                           &word_count, &char_count, &size, &last_access, last_user, acl);
+                            if (matches < 10) {
+                                // Very old format: filename,port,owner,timestamp,words,chars
+                                matches = sscanf(line, "%255[^,],%d,%99[^,],%ld,%ld,%ld",
+                                               filename, &port1, owner, &created, 
+                                               &word_count, &char_count);
+                                if (matches < 6) continue;
+                                strcpy(acl, owner);
+                                strcat(acl, ":RW");
+                                size = 0;
+                                last_access = created;
+                                strcpy(last_user, owner);
+                            }
                         }
                         
-                        // Determine if next token is port2 or owner
-                        char owner[100] = "unknown";
-                        long modified_time = time(NULL);
-                        int word_count = 0;
-                        int char_count = 0;
-                        
-                        if (next_token) {
-                            if (atoi(next_token) > 1000) {
-                                // It's port2, skip it
-                                next_token = strtok(NULL, ",");
+                        // Access control check (unless -a flag is set)
+                        if (!show_all) {
+                            // Check if current user has access
+                            int has_access = 0;
+                            
+                            // Owner always has access
+                            if (strcmp(owner, registered_username) == 0) {
+                                has_access = 1;
+                            } else {
+                                // Check ACL
+                                char acl_copy[MAX_BUFFER];
+                                strncpy(acl_copy, acl, sizeof(acl_copy) - 1);
+                                acl_copy[sizeof(acl_copy) - 1] = '\0';
+                                
+                                char* token = strtok(acl_copy, ";");
+                                while (token) {
+                                    char user[100], perms[10];
+                                    if (sscanf(token, "%99[^:]:%9s", user, perms) == 2) {
+                                        if (strcmp(user, registered_username) == 0) {
+                                            has_access = 1;
+                                            break;
+                                        }
+                                    }
+                                    token = strtok(NULL, ";");
+                                }
                             }
-                            // Now it should be owner
-                            if (next_token) strcpy(owner, next_token);
                             
-                            // Get timestamp
-                            next_token = strtok(NULL, ",");
-                            if (next_token) modified_time = atol(next_token);
-                            
-                            // Get word count
-                            next_token = strtok(NULL, ",");
-                            if (next_token) word_count = atoi(next_token);
-                            
-                            // Get char count
-                            next_token = strtok(NULL, ",");
-                            if (next_token) char_count = atoi(next_token);
+                            if (!has_access) continue; // Skip this file
                         }
                         
                         has_files = 1;
@@ -643,12 +1089,12 @@ void* handle_connection(void* arg) {
                         if (show_details) {
                             // Format time
                             char time_str[20];
-                            struct tm* tm_info = localtime(&modified_time);
+                            struct tm* tm_info = localtime(&last_access);
                             strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M", tm_info);
                             
                             char detail_line[MAX_BUFFER];
                             snprintf(detail_line, sizeof(detail_line), 
-                                    "| %-12s | %7d | %7d | %-18s | %-13s |\n",
+                                    "| %-12s | %7ld | %7ld | %-18s | %-13s |\n",
                                     filename, word_count, char_count, time_str, owner);
                             strcat(response, detail_line);
                         } else {
@@ -694,116 +1140,59 @@ void* handle_connection(void* arg) {
                                 registered_username, filename);
                         log_message("WARN", log_buf);
                     } else {
-                        // Get SS for this file using round-robin
+                        // Get SS for this file using round-robin (single server only)
                         int ss_port1 = get_available_storage_server();
-                        int ss_port2 = -1;
                     
-                    // Check if we have at least one SS
-                    if (ss_port1 == -1) {
-                        send(client_sock_fd, "ERROR: No Storage Servers available.\n", 36, 0);
-                    } else {
-                        // Check if we have more than one SS for replication
-                        pthread_mutex_lock(&ss_list_mutex);
-                        int ss_count = num_storage_servers;
-                        const char* ss_ip1 = NULL;
-                        const char* ss_ip2 = NULL;
-                        
-                        // Find IP for first SS
-                        for (int i = 0; i < num_storage_servers; i++) {
-                            if (ss_list[i].port == ss_port1) {
-                                ss_ip1 = ss_list[i].ip;
-                                break;
-                            }
-                        }
-                        pthread_mutex_unlock(&ss_list_mutex);
-                        
-                        if (ss_count > 1) {
-                            // Get a second server (different from first)
-                            ss_port2 = get_available_storage_server();
-                            // Make sure we don't replicate to the same server
-                            if (ss_port2 == ss_port1 && ss_count > 1) {
-                                // Try one more time to get a different server
-                                ss_port2 = get_available_storage_server();
-                            }
-                            // If still same, don't replicate
-                            if (ss_port2 == ss_port1) {
-                                ss_port2 = -1;
-                            }
-                        }
-                        
-                        add_file_to_persistence(filename, ss_port1, ss_port2, registered_username);
-                        
-                        // Forward CREATE to Storage Server(s)
-                        if (ss_ip1) {
-                            int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
-                            if (ss_sock >= 0) {
-                                struct sockaddr_in ss_addr;
-                                memset(&ss_addr, 0, sizeof(ss_addr));
-                                ss_addr.sin_family = AF_INET;
-                                ss_addr.sin_port = htons(ss_port1);
-                                inet_pton(AF_INET, ss_ip1, &ss_addr.sin_addr);
-                                
-                                if (connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
-                                    char create_cmd[MAX_BUFFER];
-                                    snprintf(create_cmd, sizeof(create_cmd), "CREATE %s %s\n", 
-                                            filename, registered_username);
-                                    send(ss_sock, create_cmd, strlen(create_cmd), 0);
-                                    
-                                    char ack[100];
-                                    read(ss_sock, ack, sizeof(ack));
-                                }
-                                close(ss_sock);
-                            }
-                        }
-                        
-                        // Forward CREATE to replica SS if exists
-                        if (ss_port2 != -1) {
+                        // Check if we have at least one SS
+                        if (ss_port1 == -1) {
+                            send(client_sock_fd, "ERROR: No Storage Servers available.\n", 36, 0);
+                        } else {
                             pthread_mutex_lock(&ss_list_mutex);
-                            const char* ss_ip2_temp = NULL;
+                            const char* ss_ip1 = NULL;
+                            
+                            // Find IP for the SS
                             for (int i = 0; i < num_storage_servers; i++) {
-                                if (ss_list[i].port == ss_port2) {
-                                    ss_ip2_temp = ss_list[i].ip;
+                                if (ss_list[i].port == ss_port1) {
+                                    ss_ip1 = ss_list[i].ip;
                                     break;
                                 }
                             }
                             pthread_mutex_unlock(&ss_list_mutex);
                             
-                            if (ss_ip2_temp) {
-                                int ss_sock2 = socket(AF_INET, SOCK_STREAM, 0);
-                                if (ss_sock2 >= 0) {
-                                    struct sockaddr_in ss_addr2;
-                                    memset(&ss_addr2, 0, sizeof(ss_addr2));
-                                    ss_addr2.sin_family = AF_INET;
-                                    ss_addr2.sin_port = htons(ss_port2);
-                                    inet_pton(AF_INET, ss_ip2_temp, &ss_addr2.sin_addr);
+                            // Store file metadata (no replication, so ss_port2 = -1)
+                            add_file_to_persistence(filename, ss_port1, -1, registered_username);
+                        
+                            // Forward CREATE to Storage Server
+                            if (ss_ip1) {
+                                int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+                                if (ss_sock >= 0) {
+                                    struct sockaddr_in ss_addr;
+                                    memset(&ss_addr, 0, sizeof(ss_addr));
+                                    ss_addr.sin_family = AF_INET;
+                                    ss_addr.sin_port = htons(ss_port1);
+                                    inet_pton(AF_INET, ss_ip1, &ss_addr.sin_addr);
                                     
-                                    if (connect(ss_sock2, (struct sockaddr*)&ss_addr2, sizeof(ss_addr2)) == 0) {
+                                    if (connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
                                         char create_cmd[MAX_BUFFER];
                                         snprintf(create_cmd, sizeof(create_cmd), "CREATE %s %s\n", 
                                                 filename, registered_username);
-                                        send(ss_sock2, create_cmd, strlen(create_cmd), 0);
+                                        send(ss_sock, create_cmd, strlen(create_cmd), 0);
                                         
                                         char ack[100];
-                                        read(ss_sock2, ack, sizeof(ack));
+                                        read(ss_sock, ack, sizeof(ack));
                                     }
-                                    close(ss_sock2);
+                                    close(ss_sock);
                                 }
+                                
+                                sprintf(log_buf, "User '%s' created file '%s' (assigned to SS %d)", 
+                                    registered_username, filename, ss_port1);
+                                log_message("INFO", log_buf);
+                                
+                                char response[100];
+                                sprintf(response, "File '%s' created successfully.\n", filename);
+                                send(client_sock_fd, response, strlen(response), 0);
                             }
                         }
-                        
-                        if (ss_port2 == -1) {
-                            sprintf(log_buf, "User '%s' created file '%s' (assigned to SS %d)", 
-                                registered_username, filename, ss_port1);
-                        } else {
-                            sprintf(log_buf, "User '%s' created file '%s' (assigned to SS %d, %d)", 
-                                registered_username, filename, ss_port1, ss_port2);
-                        }
-                        log_message("INFO", log_buf);
-                        
-                        char response[100];
-                        sprintf(response, "File '%s' created successfully.\n", filename);
-                        send(client_sock_fd, response, strlen(response), 0);
-                    }
                     }
                 }
             } else if (strncmp(buffer, "READ ", 5) == 0) {
@@ -811,7 +1200,13 @@ void* handle_connection(void* arg) {
                 char ss_ip[INET_ADDRSTRLEN];
                 int ss_port;
                 
-                if (find_file_storage_server(filename, ss_ip, &ss_port)) {
+                // Check read access
+                if (!has_read_access(filename, registered_username)) {
+                    send(client_sock_fd, "ERROR: You don't have read access to this file.\n", 48, 0);
+                    sprintf(log_buf, "User '%s' denied READ access to '%s'", 
+                            registered_username, filename);
+                    log_message("WARN", log_buf);
+                } else if (find_file_storage_server(filename, ss_ip, &ss_port)) {
                     char response[MAX_BUFFER];
                     snprintf(response, sizeof(response), "READ_INFO %s %d\n", ss_ip, ss_port);
                     send(client_sock_fd, response, strlen(response), 0);
@@ -833,7 +1228,13 @@ void* handle_connection(void* arg) {
                 char ss_ip[INET_ADDRSTRLEN];
                 int ss_port;
                 
-                if (find_file_storage_server(filename, ss_ip, &ss_port)) {
+                // Check write access
+                if (!has_write_access(filename, registered_username)) {
+                    send(client_sock_fd, "ERROR: You don't have write access to this file.\n", 49, 0);
+                    sprintf(log_buf, "User '%s' denied WRITE access to '%s'", 
+                            registered_username, filename);
+                    log_message("WARN", log_buf);
+                } else if (find_file_storage_server(filename, ss_ip, &ss_port)) {
                     char response[MAX_BUFFER];
                     snprintf(response, sizeof(response), "WRITE_INFO %s %d %d\n", ss_ip, ss_port, sentence_idx);
                     send(client_sock_fd, response, strlen(response), 0);
@@ -843,6 +1244,355 @@ void* handle_connection(void* arg) {
                     log_message("INFO", log_buf);
                 } else {
                     send(client_sock_fd, "ERROR: File not found.\n", 23, 0);
+                }
+                
+            } else if (strncmp(buffer, "ADDACCESS ", 10) == 0) {
+                // Format: ADDACCESS [-R|-W] <filename> <username>
+                char flag[10] = "-R"; // default
+                char filename[256], target_user[100];
+                
+                char* args = buffer + 10;
+                if (sscanf(args, "%9s %255s %99s", flag, filename, target_user) < 3) {
+                    // Try without flag (default to -R)
+                    if (sscanf(args, "%255s %99s", filename, target_user) == 2) {
+                        strcpy(flag, "-R");
+                    } else {
+                        send(client_sock_fd, "ERROR: Invalid ADDACCESS syntax. Usage: ADDACCESS [-R|-W] <filename> <username>\n", 81, 0);
+                        continue;
+                    }
+                }
+                
+                // Verify that current user is the owner
+                char owner[100];
+                if (!get_file_owner(filename, owner)) {
+                    send(client_sock_fd, "ERROR: File not found.\n", 23, 0);
+                } else if (strcmp(owner, registered_username) != 0) {
+                    send(client_sock_fd, "ERROR: Only the file owner can grant access.\n", 46, 0);
+                    sprintf(log_buf, "User '%s' tried to grant access to '%s' (not owner)", 
+                            registered_username, filename);
+                    log_message("WARN", log_buf);
+                } else if (!check_user_exists(target_user)) {
+                    send(client_sock_fd, "ERROR: Target user does not exist.\n", 35, 0);
+                } else {
+                    // Determine mode
+                    const char* mode = "R";
+                    if (strcmp(flag, "-W") == 0) {
+                        mode = "RW";
+                    }
+                    
+                    if (add_acl_entry(filename, target_user, mode)) {
+                        char response[MAX_BUFFER];
+                        snprintf(response, sizeof(response), 
+                                "Access granted: '%s' now has %s access to '%s'.\n", 
+                                target_user, mode, filename);
+                        send(client_sock_fd, response, strlen(response), 0);
+                        
+                        sprintf(log_buf, "User '%s' granted %s access to '%s' for '%s'", 
+                                registered_username, mode, filename, target_user);
+                        log_message("INFO", log_buf);
+                    } else {
+                        send(client_sock_fd, "ERROR: Failed to grant access.\n", 31, 0);
+                    }
+                }
+                
+            } else if (strncmp(buffer, "REMACCESS ", 10) == 0) {
+                // Format: REMACCESS <filename> <username>
+                char filename[256], target_user[100];
+                
+                if (sscanf(buffer + 10, "%255s %99s", filename, target_user) != 2) {
+                    send(client_sock_fd, "ERROR: Invalid REMACCESS syntax. Usage: REMACCESS <filename> <username>\n", 73, 0);
+                } else {
+                    // Verify that current user is the owner
+                    char owner[100];
+                    if (!get_file_owner(filename, owner)) {
+                        send(client_sock_fd, "ERROR: File not found.\n", 23, 0);
+                    } else if (strcmp(owner, registered_username) != 0) {
+                        send(client_sock_fd, "ERROR: Only the file owner can remove access.\n", 47, 0);
+                        sprintf(log_buf, "User '%s' tried to remove access from '%s' (not owner)", 
+                                registered_username, filename);
+                        log_message("WARN", log_buf);
+                    } else if (strcmp(target_user, owner) == 0) {
+                        send(client_sock_fd, "ERROR: Cannot remove owner's access.\n", 38, 0);
+                    } else {
+                        if (remove_acl_entry(filename, target_user, owner)) {
+                            char response[MAX_BUFFER];
+                            snprintf(response, sizeof(response), 
+                                    "Access removed: '%s' no longer has access to '%s'.\n", 
+                                    target_user, filename);
+                            send(client_sock_fd, response, strlen(response), 0);
+                            
+                            sprintf(log_buf, "User '%s' removed access to '%s' for '%s'", 
+                                    registered_username, filename, target_user);
+                            log_message("INFO", log_buf);
+                        } else {
+                            send(client_sock_fd, "ERROR: Failed to remove access or user not in ACL.\n", 52, 0);
+                        }
+                    }
+                }
+                
+            } else if (strncmp(buffer, "INFO ", 5) == 0) {
+                // Format: INFO <filename>
+                char* filename = buffer + 5;
+                
+                FileMetadata meta;
+                if (!get_file_metadata(filename, &meta)) {
+                    send(client_sock_fd, "ERROR: File not found.\n", 23, 0);
+                } else {
+                    // Check if user has access
+                    if (!has_read_access(filename, registered_username)) {
+                        send(client_sock_fd, "ERROR: You don't have access to this file.\n", 43, 0);
+                        sprintf(log_buf, "User '%s' denied INFO access to '%s'", 
+                                registered_username, filename);
+                        log_message("WARN", log_buf);
+                    } else {
+                        char response[MAX_BUFFER * 2];
+                        char created_str[30], modified_str[30], accessed_str[30];
+                        
+                        struct tm* tm_info = localtime(&meta.created_time);
+                        strftime(created_str, sizeof(created_str), "%Y-%m-%d %H:%M", tm_info);
+                        
+                        tm_info = localtime(&meta.last_access_time);
+                        strftime(modified_str, sizeof(modified_str), "%Y-%m-%d %H:%M", tm_info);
+                        strftime(accessed_str, sizeof(accessed_str), "%Y-%m-%d %H:%M", tm_info);
+                        
+                        // Build Access list string
+                        char access_list[MAX_BUFFER] = "";
+                        char acl_copy[MAX_BUFFER];
+                        strncpy(acl_copy, meta.acl, sizeof(acl_copy) - 1);
+                        acl_copy[sizeof(acl_copy) - 1] = '\0';
+                        
+                        char* token = strtok(acl_copy, ";");
+                        int first = 1;
+                        while (token) {
+                            char user[100], perms[10];
+                            if (sscanf(token, "%99[^:]:%9s", user, perms) == 2) {
+                                if (!first) strcat(access_list, ", ");
+                                strcat(access_list, user);
+                                strcat(access_list, " (");
+                                strcat(access_list, perms);
+                                strcat(access_list, ")");
+                                first = 0;
+                            }
+                            token = strtok(NULL, ";");
+                        }
+                        
+                        snprintf(response, sizeof(response),
+                                "--> File: %s\n"
+                                "--> Owner: %s\n"
+                                "--> Created: %s\n"
+                                "--> Last Modified: %s\n"
+                                "--> Size: %d bytes\n"
+                                "--> Access: %s\n"
+                                "--> Last Accessed: %s by %s\n",
+                                meta.filename, meta.owner, created_str, modified_str,
+                                meta.size, access_list, accessed_str, meta.last_access_user);
+                        
+                        send(client_sock_fd, response, strlen(response), 0);
+                        
+                        sprintf(log_buf, "User '%s' requested INFO for '%s'", 
+                                registered_username, filename);
+                        log_message("INFO", log_buf);
+                    }
+                }
+                
+            } else if (strncmp(buffer, "DELETE ", 7) == 0) {
+                char* filename = buffer + 7;
+                filename[strcspn(filename, "\n")] = 0;
+                char response[MAX_BUFFER];
+                
+                // Check if user is the owner
+                char owner[100];
+                if (!get_file_owner(filename, owner)) {
+                    send(client_sock_fd, "ERROR: File not found\n", 22, 0);
+                } else if (strcmp(owner, registered_username) != 0) {
+                    send(client_sock_fd, "ERROR: Only the owner can delete files\n", 40, 0);
+                } else {
+                    // Find SS and send delete request
+                    char ss_ip[INET_ADDRSTRLEN];
+                    int ss_port;
+                    if (find_file_storage_server(filename, ss_ip, &ss_port)) {
+                        // Connect to SS
+                        int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+                        if (ss_sock >= 0) {
+                            struct sockaddr_in ss_addr;
+                            memset(&ss_addr, 0, sizeof(ss_addr));
+                            ss_addr.sin_family = AF_INET;
+                            ss_addr.sin_port = htons(ss_port);
+                            inet_pton(AF_INET, ss_ip, &ss_addr.sin_addr);
+                            
+                            if (connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
+                                char delete_cmd[MAX_BUFFER];
+                                snprintf(delete_cmd, sizeof(delete_cmd), "DELETE %s\n", filename);
+                                send(ss_sock, delete_cmd, strlen(delete_cmd), 0);
+                                
+                                char ss_response[MAX_BUFFER];
+                                ssize_t bytes = read(ss_sock, ss_response, sizeof(ss_response) - 1);
+                                if (bytes > 0) {
+                                    ss_response[bytes] = '\0';
+                                    if (strncmp(ss_response, "DELETE_OK", 9) == 0) {
+                                        // Remove from files.dat
+                                        pthread_mutex_lock(&file_list_mutex);
+                                        FILE* file = fopen("files.dat", "r");
+                                        if (file) {
+                                            char (*lines)[MAX_BUFFER] = malloc(1000 * sizeof(*lines));
+                                            int line_count = 0;
+                                            while (fgets(lines[line_count], MAX_BUFFER, file) && line_count < 1000) {
+                                                char stored_filename[256];
+                                                sscanf(lines[line_count], "%255[^,]", stored_filename);
+                                                if (strcmp(stored_filename, filename) != 0) {
+                                                    line_count++;
+                                                }
+                                            }
+                                            fclose(file);
+                                            
+                                            file = fopen("files.dat", "w");
+                                            if (file) {
+                                                for (int i = 0; i < line_count; i++) {
+                                                    fprintf(file, "%s", lines[i]);
+                                                }
+                                                fclose(file);
+                                            }
+                                            free(lines);
+                                        }
+                                        pthread_mutex_unlock(&file_list_mutex);
+                                        
+                                        snprintf(response, sizeof(response), "File '%s' deleted successfully!\n", filename);
+                                        send(client_sock_fd, response, strlen(response), 0);
+                                        
+                                        sprintf(log_buf, "User '%s' deleted file '%s'", registered_username, filename);
+                                        log_message("INFO", log_buf);
+                                    } else {
+                                        send(client_sock_fd, ss_response, bytes, 0);
+                                    }
+                                }
+                                close(ss_sock);
+                            } else {
+                                send(client_sock_fd, "ERROR: Cannot connect to storage server\n", 40, 0);
+                            }
+                        }
+                    } else {
+                        send(client_sock_fd, "ERROR: File not found\n", 22, 0);
+                    }
+                }
+                
+            } else if (strncmp(buffer, "UNDO ", 5) == 0 || strncmp(buffer, "STREAM ", 7) == 0) {
+                // UNDO <filename> or STREAM <filename>
+                char command[10], filename[256];
+                char response[MAX_BUFFER];
+                sscanf(buffer, "%s %s", command, filename);
+                
+                // Check read access for STREAM, write access for UNDO
+                int has_access = 0;
+                if (strcmp(command, "STREAM") == 0) {
+                    has_access = has_read_access(filename, registered_username);
+                } else {
+                    has_access = has_write_access(filename, registered_username);
+                }
+                
+                if (!has_access) {
+                    send(client_sock_fd, "ERROR: Access denied\n", 21, 0);
+                } else {
+                    // Find SS and return connection info
+                    char ss_ip[INET_ADDRSTRLEN];
+                    int ss_port;
+                    if (find_file_storage_server(filename, ss_ip, &ss_port)) {
+                        snprintf(response, sizeof(response), "%s_INFO %s %d\n", command, ss_ip, ss_port);
+                        send(client_sock_fd, response, strlen(response), 0);
+                        
+                        sprintf(log_buf, "User '%s' requesting %s for '%s'", 
+                                registered_username, command, filename);
+                        log_message("INFO", log_buf);
+                    } else {
+                        send(client_sock_fd, "ERROR: File not found\n", 22, 0);
+                    }
+                }
+                
+            } else if (strncmp(buffer, "EXEC ", 5) == 0) {
+                char* filename = buffer + 5;
+                filename[strcspn(filename, "\n")] = 0;
+                
+                // Check read access
+                if (!has_read_access(filename, registered_username)) {
+                    send(client_sock_fd, "ERROR: Access denied\n", 21, 0);
+                } else {
+                    // Find SS and get file content
+                    char ss_ip[INET_ADDRSTRLEN];
+                    int ss_port;
+                    if (find_file_storage_server(filename, ss_ip, &ss_port)) {
+                        // Connect to SS to get file content
+                        int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+                        if (ss_sock >= 0) {
+                            struct sockaddr_in ss_addr;
+                            memset(&ss_addr, 0, sizeof(ss_addr));
+                            ss_addr.sin_family = AF_INET;
+                            ss_addr.sin_port = htons(ss_port);
+                            inet_pton(AF_INET, ss_ip, &ss_addr.sin_addr);
+                            
+                            if (connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
+                                char read_cmd[MAX_BUFFER];
+                                snprintf(read_cmd, sizeof(read_cmd), "READ %s\n", filename);
+                                send(ss_sock, read_cmd, strlen(read_cmd), 0);
+                                
+                                char file_content[MAX_BUFFER * 10] = {0};
+                                char temp[MAX_BUFFER];
+                                ssize_t bytes;
+                                int first_read = 1;
+                                while ((bytes = read(ss_sock, temp, sizeof(temp) - 1)) > 0) {
+                                    temp[bytes] = '\0';
+                                    
+                                    // Skip READ_OK on first read
+                                    if (first_read && strncmp(temp, "READ_OK\n", 8) == 0) {
+                                        first_read = 0;
+                                        // Skip the READ_OK line and continue with content
+                                        char* content_start = temp + 8;
+                                        if (strlen(content_start) > 0) {
+                                            strcat(file_content, content_start);
+                                        }
+                                        continue;
+                                    }
+                                    first_read = 0;
+                                    
+                                    if (strstr(temp, "END_OF_FILE")) {
+                                        char* end_pos = strstr(temp, "\nEND_OF_FILE");
+                                        if (end_pos) *end_pos = '\0';
+                                        strcat(file_content, temp);
+                                        break;
+                                    }
+                                    strcat(file_content, temp);
+                                }
+                                close(ss_sock);
+                                
+                                // Remove trailing newlines/spaces from file content
+                                int len = strlen(file_content);
+                                while (len > 0 && (file_content[len-1] == '\n' || file_content[len-1] == ' ')) {
+                                    file_content[--len] = '\0';
+                                }
+                                
+                                // Execute commands on NM and send output to client
+                                if (strlen(file_content) > 0) {
+                                    FILE* pipe = popen(file_content, "r");
+                                    if (pipe) {
+                                        char output[MAX_BUFFER];
+                                        while (fgets(output, sizeof(output), pipe)) {
+                                            send(client_sock_fd, output, strlen(output), 0);
+                                        }
+                                        pclose(pipe);
+                                    } else {
+                                        send(client_sock_fd, "ERROR: Failed to execute commands\n", 34, 0);
+                                    }
+                                } else {
+                                    send(client_sock_fd, "ERROR: File is empty\n", 22, 0);
+                                }
+                                
+                                sprintf(log_buf, "User '%s' executed file '%s'", registered_username, filename);
+                                log_message("INFO", log_buf);
+                            } else {
+                                send(client_sock_fd, "ERROR: Cannot connect to storage server\n", 40, 0);
+                            }
+                        }
+                    } else {
+                        send(client_sock_fd, "ERROR: File not found\n", 22, 0);
+                    }
                 }
                 
             } else {
@@ -867,7 +1617,7 @@ void* handle_connection(void* arg) {
 }
 
 // Graceful termination handler
-void handle_sigint(int sig) {
+void handle_sigint(int sig __attribute__((unused))) {
     log_message("INFO", "SIGINT received. Shutting down Name Server gracefully.");
     server_running = 0;
     

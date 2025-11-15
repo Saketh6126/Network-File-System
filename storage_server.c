@@ -130,7 +130,7 @@ void release_all_locks_for_socket(int sock_fd) {
     pthread_mutex_unlock(&locks_mutex);
 }
 
-void handle_sigint(int sig) {
+void handle_sigint(int sig __attribute__((unused))) {
     log_message("INFO", "SIGINT received. Shutting down Storage Server gracefully.");
     server_running = 0;
     close(server_sock_fd);
@@ -138,7 +138,7 @@ void handle_sigint(int sig) {
 }
 
 // Initialize storage directory and scan existing files
-void init_storage(char* file_list, size_t max_size) {
+void init_storage(char* file_list, size_t max_size __attribute__((unused))) {
     // Create storage directory if it doesn't exist
     struct stat st = {0};
     if (stat(storage_dir, &st) == -1) {
@@ -331,10 +331,11 @@ void handle_write(int sock_fd, const char* filename, int sentence_idx, const cha
     }
     int num_sentences = split_sentences(content, sentences, 100);
     
-    // Check sentence index
-    if (sentence_idx < 0 || sentence_idx > num_sentences) {
+    // Check sentence index - must be within existing sentences (can't skip)
+    if (sentence_idx < 0 || sentence_idx >= num_sentences) {
         send(sock_fd, "ERROR: Sentence index out of range.\n", 36, 0);
         free(sentences);
+        release_sentence_lock(filename, sentence_idx, username);
         pthread_mutex_unlock(&file_mutex);
         return;
     }
@@ -353,102 +354,98 @@ void handle_write(int sock_fd, const char* filename, int sentence_idx, const cha
         while (*words_start && *words_start != ' ') words_start++;
         if (*words_start) words_start++; // Skip space
         
-        // Handle sentence insertion if we're beyond current sentences
-        if (sentence_idx == num_sentences) {
-            // Append new sentence
-            strcpy(sentences[num_sentences], words_start);
-            num_sentences++;
-        } else {
-            // Insert words into existing sentence - use dynamic allocation
-            char (*words)[MAX_BUFFER] = malloc(500 * sizeof(*words));
-            if (words == NULL) {
-                send(sock_fd, "ERROR: Memory allocation failed\n", 32, 0);
-                free(sentences);
-                pthread_mutex_unlock(&file_mutex);
-                return;
-            }
-            int num_words = split_words(sentences[sentence_idx], words, 500);
-            
-            if (word_idx < 0 || word_idx > num_words) {
-                send(sock_fd, "ERROR: Word index out of range.\n", 32, 0);
-                free(words);
-                free(sentences);
-                pthread_mutex_unlock(&file_mutex);
-                return;
-            }
-            
-            // Split new words to insert
-            char (*new_words)[MAX_BUFFER] = malloc(100 * sizeof(*new_words));
-            if (new_words == NULL) {
-                send(sock_fd, "ERROR: Memory allocation failed\n", 32, 0);
-                free(words);
-                free(sentences);
-                pthread_mutex_unlock(&file_mutex);
-                return;
-            }
-            int num_new_words = split_words(words_start, new_words, 100);
-            
-            // Rebuild sentence with inserted words
-            char new_sentence[MAX_BUFFER * 2] = {0};
-            int pos = 0;
-            
-            // Add words before insertion point
-            for (int i = 0; i < word_idx; i++) {
-                if (pos > 0) strcat(new_sentence, " ");
-                strcat(new_sentence, words[i]);
-                pos++;
-            }
-            
-            // Check if new words contain sentence delimiter
-            int has_delimiter = 0;
-            char remaining_after_delim[MAX_BUFFER * 2] = {0};
-            
-            for (int i = 0; i < num_new_words; i++) {
-                int word_len = strlen(new_words[i]);
-                if (word_len > 0 && (new_words[i][word_len-1] == '.' || 
-                    new_words[i][word_len-1] == '!' || new_words[i][word_len-1] == '?')) {
-                    has_delimiter = 1;
-                    // Add this word to current sentence
-                    if (pos > 0) strcat(new_sentence, " ");
-                    strcat(new_sentence, new_words[i]);
-                    pos++;
-                    
-                    // Collect remaining new words for new sentence
-                    for (int j = i + 1; j < num_new_words; j++) {
-                        if (strlen(remaining_after_delim) > 0) strcat(remaining_after_delim, " ");
-                        strcat(remaining_after_delim, new_words[j]);
-                    }
-                    break;
-                } else {
-                    if (pos > 0) strcat(new_sentence, " ");
-                    strcat(new_sentence, new_words[i]);
-                    pos++;
-                }
-            }
-            
-            // Add remaining original words
-            for (int i = word_idx; i < num_words; i++) {
-                if (pos > 0) strcat(new_sentence, " ");
-                strcat(new_sentence, words[i]);
-                pos++;
-            }
-            
-            strcpy(sentences[sentence_idx], new_sentence);
-            
-            // If delimiter found, insert new sentence after current
-            if (has_delimiter && strlen(remaining_after_delim) > 0) {
-                // Shift sentences down
-                for (int i = num_sentences; i > sentence_idx + 1; i--) {
-                    strcpy(sentences[i], sentences[i-1]);
-                }
-                strcpy(sentences[sentence_idx + 1], remaining_after_delim);
-                num_sentences++;
-            }
-            
-            // Free the dynamically allocated word arrays
-            free(new_words);
-            free(words);
+        // Insert words into existing sentence - use dynamic allocation
+        char (*words)[MAX_BUFFER] = malloc(500 * sizeof(*words));
+        if (words == NULL) {
+            send(sock_fd, "ERROR: Memory allocation failed\n", 32, 0);
+            free(sentences);
+            release_sentence_lock(filename, sentence_idx, username);
+            pthread_mutex_unlock(&file_mutex);
+            return;
         }
+        int num_words = split_words(sentences[sentence_idx], words, 500);
+        
+        if (word_idx < 0 || word_idx > num_words) {
+            send(sock_fd, "ERROR: Word index out of range.\n", 32, 0);
+            free(words);
+            free(sentences);
+            release_sentence_lock(filename, sentence_idx, username);
+            pthread_mutex_unlock(&file_mutex);
+            return;
+        }
+        
+        // Split new words to insert
+        char (*new_words)[MAX_BUFFER] = malloc(100 * sizeof(*new_words));
+        if (new_words == NULL) {
+            send(sock_fd, "ERROR: Memory allocation failed\n", 32, 0);
+            free(words);
+            free(sentences);
+            release_sentence_lock(filename, sentence_idx, username);
+            pthread_mutex_unlock(&file_mutex);
+            return;
+        }
+        int num_new_words = split_words(words_start, new_words, 100);
+        
+        // Rebuild sentence with inserted words
+        char new_sentence[MAX_BUFFER * 2] = {0};
+        int pos = 0;
+        
+        // Add words before insertion point
+        for (int i = 0; i < word_idx; i++) {
+            if (pos > 0) strcat(new_sentence, " ");
+            strcat(new_sentence, words[i]);
+            pos++;
+        }
+        
+        // Check if new words contain sentence delimiter
+        int has_delimiter = 0;
+        char remaining_after_delim[MAX_BUFFER * 2] = {0};
+        
+        for (int i = 0; i < num_new_words; i++) {
+            int word_len = strlen(new_words[i]);
+            if (word_len > 0 && (new_words[i][word_len-1] == '.' || 
+                new_words[i][word_len-1] == '!' || new_words[i][word_len-1] == '?')) {
+                has_delimiter = 1;
+                // Add this word to current sentence
+                if (pos > 0) strcat(new_sentence, " ");
+                strcat(new_sentence, new_words[i]);
+                pos++;
+                
+                // Collect remaining new words for new sentence
+                for (int j = i + 1; j < num_new_words; j++) {
+                    if (strlen(remaining_after_delim) > 0) strcat(remaining_after_delim, " ");
+                    strcat(remaining_after_delim, new_words[j]);
+                }
+                break;
+            } else {
+                if (pos > 0) strcat(new_sentence, " ");
+                strcat(new_sentence, new_words[i]);
+                pos++;
+            }
+        }
+        
+        // Add remaining original words
+        for (int i = word_idx; i < num_words; i++) {
+            if (pos > 0) strcat(new_sentence, " ");
+            strcat(new_sentence, words[i]);
+            pos++;
+        }
+        
+        strcpy(sentences[sentence_idx], new_sentence);
+        
+        // If delimiter found, insert new sentence after current
+        if (has_delimiter && strlen(remaining_after_delim) > 0) {
+            // Shift sentences down
+            for (int i = num_sentences; i > sentence_idx + 1; i--) {
+                strcpy(sentences[i], sentences[i-1]);
+            }
+            strcpy(sentences[sentence_idx + 1], remaining_after_delim);
+            num_sentences++;
+        }
+        
+        // Free the dynamically allocated word arrays
+        free(new_words);
+        free(words);
         
         line_ptr = strtok(NULL, "\n");
     }
@@ -492,6 +489,23 @@ void handle_write(int sock_fd, const char* filename, int sentence_idx, const cha
     }
     
     fclose(file);
+    
+    // Create backup for UNDO BEFORE modifying (copy CURRENT file to .bak)
+    char backup_filepath[MAX_BUFFER];
+    snprintf(backup_filepath, sizeof(backup_filepath), "%s/%s.bak", storage_dir, filename);
+    
+    // Copy CURRENT file to backup (this preserves the previous version)
+    FILE* src = fopen(filepath, "r");
+    FILE* dst = fopen(backup_filepath, "w");
+    if (src && dst) {
+        char buf[MAX_BUFFER];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), src)) > 0) {
+            fwrite(buf, 1, n, dst);
+        }
+    }
+    if (src) fclose(src);
+    if (dst) fclose(dst);
     
     // Atomically move temp file to actual file (this is the critical section)
     if (rename(temp_filepath, filepath) != 0) {
@@ -782,6 +796,23 @@ void* handle_client_connection(void* arg) {
                         }
                     }
                     
+                    // Create backup for UNDO BEFORE renaming temp file
+                    char backup_filepath[MAX_BUFFER];
+                    snprintf(backup_filepath, sizeof(backup_filepath), "%s/%s.bak", storage_dir, filename_copy);
+                    
+                    // Copy CURRENT file to backup (preserves previous version)
+                    FILE* src = fopen(filepath, "r");
+                    FILE* dst = fopen(backup_filepath, "w");
+                    if (src && dst) {
+                        char buf[MAX_BUFFER];
+                        size_t n;
+                        while ((n = fread(buf, 1, sizeof(buf), src)) > 0) {
+                            fwrite(buf, 1, n, dst);
+                        }
+                    }
+                    if (src) fclose(src);
+                    if (dst) fclose(dst);
+                    
                     // Atomically rename
                     if (rename(temp_filepath, filepath) == 0) {
                         // Send stats to Name Server
@@ -886,6 +917,113 @@ void* handle_client_connection(void* arg) {
             char* filename = buffer + 5;
             handle_read(client_sock_fd, filename);
             
+        } else if (strncmp(buffer, "UNDO ", 5) == 0) {
+            // Format: UNDO <filename>
+            char filename[256];
+            sscanf(buffer + 5, "%s", filename);
+            
+            char filepath[MAX_BUFFER];
+            char backup_filepath[MAX_BUFFER];
+            snprintf(filepath, sizeof(filepath), "%s/%s", storage_dir, filename);
+            snprintf(backup_filepath, sizeof(backup_filepath), "%s/%s.bak", storage_dir, filename);
+            
+            pthread_mutex_lock(&file_mutex);
+            
+            // Check if backup exists
+            if (access(backup_filepath, F_OK) != 0) {
+                send(client_sock_fd, "ERROR: No previous version to undo\n", 36, 0);
+                pthread_mutex_unlock(&file_mutex);
+            } else {
+                // Restore backup to main file
+                if (rename(backup_filepath, filepath) == 0) {
+                    send(client_sock_fd, "Undo Successful!\n", 18, 0);
+                    
+                    char log_buf[MAX_BUFFER];
+                    snprintf(log_buf, sizeof(log_buf), "Undo successful for file: %s", filename);
+                    log_message("INFO", log_buf);
+                } else {
+                    send(client_sock_fd, "ERROR: Failed to undo changes\n", 31, 0);
+                }
+                pthread_mutex_unlock(&file_mutex);
+            }
+            
+        } else if (strncmp(buffer, "STREAM ", 7) == 0) {
+            // Format: STREAM <filename>
+            char filename[256];
+            sscanf(buffer + 7, "%s", filename);
+            
+            char filepath[MAX_BUFFER];
+            snprintf(filepath, sizeof(filepath), "%s/%s", storage_dir, filename);
+            
+            pthread_mutex_lock(&file_mutex);
+            
+            // Check if file exists
+            if (access(filepath, F_OK) != 0) {
+                send(client_sock_fd, "ERROR: File not found\n", 23, 0);
+                pthread_mutex_unlock(&file_mutex);
+            } else {
+                // Open file for reading
+                FILE* file = fopen(filepath, "r");
+                if (file == NULL) {
+                    send(client_sock_fd, "ERROR: Cannot open file\n", 25, 0);
+                    pthread_mutex_unlock(&file_mutex);
+                } else {
+                    send(client_sock_fd, "STREAM_OK\n", 11, 0);
+                    
+                    // Read file content
+                    char content[MAX_BUFFER * 10] = {0};
+                    char temp[MAX_BUFFER];
+                    while (fgets(temp, sizeof(temp), file)) {
+                        strcat(content, temp);
+                    }
+                    fclose(file);
+                    pthread_mutex_unlock(&file_mutex);
+                    
+                    // Split into words and send with delay
+                    char* token = strtok(content, " \t\n");
+                    while (token) {
+                        send(client_sock_fd, token, strlen(token), 0);
+                        send(client_sock_fd, " ", 1, 0);
+                        usleep(100000); // 0.1 second delay
+                        token = strtok(NULL, " \t\n");
+                    }
+                    
+                    send(client_sock_fd, "\nEND_OF_STREAM\n", 16, 0);
+                    
+                    char log_buf[MAX_BUFFER];
+                    snprintf(log_buf, sizeof(log_buf), "Streamed file: %s", filename);
+                    log_message("INFO", log_buf);
+                }
+            }
+            
+        } else if (strncmp(buffer, "DELETE ", 7) == 0) {
+            // Format: DELETE <filename>
+            char filename[256];
+            sscanf(buffer + 7, "%s", filename);
+            
+            char filepath[MAX_BUFFER];
+            char backup_filepath[MAX_BUFFER];
+            snprintf(filepath, sizeof(filepath), "%s/%s", storage_dir, filename);
+            snprintf(backup_filepath, sizeof(backup_filepath), "%s/%s.bak", storage_dir, filename);
+            
+            pthread_mutex_lock(&file_mutex);
+            
+            // Delete main file
+            if (unlink(filepath) == 0) {
+                // Also delete backup if exists
+                unlink(backup_filepath);
+                
+                send(client_sock_fd, "DELETE_OK\n", 11, 0);
+                
+                char log_buf[MAX_BUFFER];
+                snprintf(log_buf, sizeof(log_buf), "Deleted file: %s", filename);
+                log_message("INFO", log_buf);
+            } else {
+                send(client_sock_fd, "ERROR: Failed to delete file\n", 30, 0);
+            }
+            
+            pthread_mutex_unlock(&file_mutex);
+            
         } else {
             send(client_sock_fd, "ERROR: Unknown command\n", 23, 0);
             log_message("WARN", "Received unknown command from client");
@@ -986,7 +1124,7 @@ void parse_name_server_response(char* response) {
             // Process line based on prefix
             if (strncmp(line, "---> ", 5) == 0) {
                 // This is a list item (user or file)
-                char* item = line + 5;
+                char* item __attribute__((unused)) = line + 5;
                 // Process item...
             }
         }

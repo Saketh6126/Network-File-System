@@ -33,8 +33,10 @@ char current_username[100]; // Store current username for WRITE operations
 // Forward declarations
 void handle_read_command(char* filename);
 void handle_write_command(char* filename, int sentence_idx);
+void handle_stream_command(char* filename);
+void handle_undo_command(char* filename);
 
-void handle_sigint(int sig) {
+void handle_sigint(int sig __attribute__((unused))) {
     log_message("INFO", "SIGINT received. Shutting down client.");
     client_running = 0;
     close(nm_sock_fd);
@@ -106,6 +108,18 @@ void command_loop(const char* username) {
             int sentence_idx = token ? atoi(token) : 0;
             
             handle_write_command(filename, sentence_idx);
+            continue;
+        }
+        
+        if (strncmp(line_buffer, "STREAM ", 7) == 0) {
+            char* filename = line_buffer + 7;
+            handle_stream_command(filename);
+            continue;
+        }
+        
+        if (strncmp(line_buffer, "UNDO ", 5) == 0) {
+            char* filename = line_buffer + 5;
+            handle_undo_command(filename);
             continue;
         }
 
@@ -262,7 +276,7 @@ void handle_write_command(char* filename, int sentence_idx) {
         return;
     }
     
-    printf("Connected successfully to Storage Server!\n");
+    // printf("Connected successfully to Storage Server!\n");
     log_message("INFO", "Successfully connected to Storage Server for WRITE");
     
     // Send WRITE command to Storage Server with username
@@ -298,7 +312,24 @@ void handle_write_command(char* filename, int sentence_idx) {
     printf("Enter write operations (format: <word_idx> <words>, type 'ETIRW' to finish):\n");
     char line[MAX_BUFFER];
     
-    while (fgets(line, sizeof(line), stdin)) {
+    while (1) {
+        if (fgets(line, sizeof(line), stdin) == NULL) {
+            // EOF detected - send ETIRW automatically and wait for response
+            send(ss_sock, "ETIRW\n", 6, 0);
+            
+            // Important: Still need to read response from SS
+            char ack[100];
+            bytes = read(ss_sock, ack, sizeof(ack) - 1);
+            if (bytes > 0) {
+                ack[bytes] = '\0';
+                printf("%s", ack);
+            }
+            
+            close(ss_sock);
+            log_message("INFO", "Storage Server connection closed, Name Server connection remains active");
+            return; // Exit function early
+        }
+        
         // Check if user typed "ETIRW" to finish
         if (strcmp(line, "ETIRW\n") == 0 || strcmp(line, "ETIRW") == 0) {
             // Send ETIRW marker
@@ -310,7 +341,7 @@ void handle_write_command(char* filename, int sentence_idx) {
         send(ss_sock, line, strlen(line), 0);
     }
     
-    // Get response from Storage Server
+    // Get response from Storage Server (only if ETIRW was typed manually)
     char ack[100];
     bytes = read(ss_sock, ack, sizeof(ack) - 1);
     if (bytes > 0) {
@@ -321,6 +352,141 @@ void handle_write_command(char* filename, int sentence_idx) {
     // Close Storage Server connection (but keep Name Server connection alive)
     close(ss_sock);
     log_message("INFO", "Storage Server connection closed, Name Server connection remains active");
+}
+
+// Handle STREAM command - connect to Storage Server and display word-by-word
+void handle_stream_command(char* filename) {
+    // Request SS info from Name Server
+    char request[MAX_BUFFER];
+    snprintf(request, sizeof(request), "STREAM %s\n", filename);
+    send(nm_sock_fd, request, strlen(request), 0);
+    
+    // Get response from Name Server
+    char response[MAX_BUFFER];
+    ssize_t bytes = read(nm_sock_fd, response, sizeof(response) - 1);
+    if (bytes <= 0) {
+        printf("ERROR: Name Server disconnected.\n");
+        return;
+    }
+    response[bytes] = '\0';
+    
+    // Parse response: STREAM_INFO <ip> <port>
+    if (strncmp(response, "STREAM_INFO ", 12) != 0) {
+        printf("%s", response); // Print error message
+        return;
+    }
+    
+    char ss_ip[INET_ADDRSTRLEN];
+    int ss_port;
+    sscanf(response + 12, "%s %d", ss_ip, &ss_port);
+    
+    // Connect to Storage Server
+    int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (ss_sock < 0) {
+        printf("ERROR: Cannot create socket to Storage Server.\n");
+        return;
+    }
+    
+    struct sockaddr_in ss_addr;
+    memset(&ss_addr, 0, sizeof(ss_addr));
+    ss_addr.sin_family = AF_INET;
+    ss_addr.sin_port = htons(ss_port);
+    inet_pton(AF_INET, ss_ip, &ss_addr.sin_addr);
+    
+    if (connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) < 0) {
+        printf("ERROR: Cannot connect to Storage Server.\n");
+        close(ss_sock);
+        return;
+    }
+    
+    // Send STREAM command to Storage Server
+    char ss_request[MAX_BUFFER];
+    snprintf(ss_request, sizeof(ss_request), "STREAM %s\n", filename);
+    send(ss_sock, ss_request, strlen(ss_request), 0);
+    
+    // Read and display streamed content
+    char buffer[MAX_BUFFER];
+    printf("\n--- Streaming: %s ---\n", filename);
+    while ((bytes = read(ss_sock, buffer, sizeof(buffer) - 1)) > 0) {
+        buffer[bytes] = '\0';
+        
+        // Check for end marker
+        if (strstr(buffer, "END_OF_STREAM")) {
+            char* end_pos = strstr(buffer, "\nEND_OF_STREAM");
+            if (end_pos) {
+                *end_pos = '\0';
+                printf("%s", buffer);
+            }
+            break;
+        }
+        
+        printf("%s", buffer);
+        fflush(stdout);
+    }
+    printf("\n--- End of Stream ---\n");
+    
+    close(ss_sock);
+}
+
+// Handle UNDO command - connect to Storage Server
+void handle_undo_command(char* filename) {
+    // Request SS info from Name Server
+    char request[MAX_BUFFER];
+    snprintf(request, sizeof(request), "UNDO %s\n", filename);
+    send(nm_sock_fd, request, strlen(request), 0);
+    
+    // Get response from Name Server
+    char response[MAX_BUFFER];
+    ssize_t bytes = read(nm_sock_fd, response, sizeof(response) - 1);
+    if (bytes <= 0) {
+        printf("ERROR: Name Server disconnected.\n");
+        return;
+    }
+    response[bytes] = '\0';
+    
+    // Parse response: UNDO_INFO <ip> <port>
+    if (strncmp(response, "UNDO_INFO ", 10) != 0) {
+        printf("%s", response); // Print error message
+        return;
+    }
+    
+    char ss_ip[INET_ADDRSTRLEN];
+    int ss_port;
+    sscanf(response + 10, "%s %d", ss_ip, &ss_port);
+    
+    // Connect to Storage Server
+    int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (ss_sock < 0) {
+        printf("ERROR: Cannot create socket to Storage Server.\n");
+        return;
+    }
+    
+    struct sockaddr_in ss_addr;
+    memset(&ss_addr, 0, sizeof(ss_addr));
+    ss_addr.sin_family = AF_INET;
+    ss_addr.sin_port = htons(ss_port);
+    inet_pton(AF_INET, ss_ip, &ss_addr.sin_addr);
+    
+    if (connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) < 0) {
+        printf("ERROR: Cannot connect to Storage Server.\n");
+        close(ss_sock);
+        return;
+    }
+    
+    // Send UNDO command to Storage Server
+    char ss_request[MAX_BUFFER];
+    snprintf(ss_request, sizeof(ss_request), "UNDO %s\n", filename);
+    send(ss_sock, ss_request, strlen(ss_request), 0);
+    
+    // Get response
+    char buffer[MAX_BUFFER];
+    bytes = read(ss_sock, buffer, sizeof(buffer) - 1);
+    if (bytes > 0) {
+        buffer[bytes] = '\0';
+        printf("%s", buffer);
+    }
+    
+    close(ss_sock);
 }
 
 int main() {
@@ -406,11 +572,18 @@ int main() {
     printf("Welcome, %s!\n", username);
     printf("Available commands:\n");
     printf("  LIST                          - List all users\n");
-    printf("  VIEW                          - List all files\n");
+    printf("  VIEW [-a] [-l]                - List all files (flags: -a=all, -l=details)\n");
     printf("  CREATE <file>                 - Create a new file\n");
     printf("  READ <file>                   - Read file content\n");
     printf("  WRITE <file> <sentence_idx>   - Write to file at sentence/word position\n");
     printf("                                  (type 'ETIRW' on new line to finish)\n");
+    printf("  STREAM <file>                 - Stream file content word-by-word\n");
+    printf("  UNDO <file>                   - Undo last change to file\n");
+    printf("  DELETE <file>                 - Delete a file (owner only)\n");
+    printf("  EXEC <file>                   - Execute file content as shell commands\n");
+    printf("  INFO <file>                   - Get file information\n");
+    printf("  ADDACCESS -R/-W <file> <user> - Grant read/write access\n");
+    printf("  REMACCESS <file> <user>       - Remove access\n");
     printf("  exit                          - Exit client\n\n");
 
     // --- 7. Enter command loop ---
