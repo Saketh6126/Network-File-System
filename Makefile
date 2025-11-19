@@ -5,16 +5,24 @@ CC = gcc
 CFLAGS = -Wall -Wextra -g -std=c99
 
 # Targets
-all: name_server storage_server client
+all: clean_data name_server storage_server client
 
-nm_server: nm.c
-	$(CC) $(CFLAGS) -o name_server name_server.c -pthread
+name_server: name_server.c
+	$(CC) $(CFLAGS) -o name_server name_server.c
 
-ss_server: ss.c
+storage_server: storage_server.c
 	$(CC) $(CFLAGS) -o storage_server storage_server.c
 
 client: client.c
 	$(CC) $(CFLAGS) -o client client.c
 
+clean_data:
+	rm -f *.dat
+	rm -rf ss_storage_*
+	rm -rf .checkpoints
+
 clean:
 	rm -f name_server storage_server client
+	rm -f *.dat
+	rm -rf ss_storage_*
+	rm -rf .checkpoints

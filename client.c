@@ -17,10 +17,13 @@
 #include <string.h>
 #include <unistd.h>
 #include <signal.h>
+#include <ctype.h>      // For isspace
 #include <arpa/inet.h>  // For inet_pton, htons
 #include <sys/socket.h> // For socket, connect
+#include <sys/select.h> // For select, fd_set
 
 #include "logger.h"     // Clients can log too, for debugging
+#include "error_codes.h" // Universal error code system
 
 #define NM_IP "127.0.0.1"
 #define NM_PORT 8080
@@ -35,9 +38,47 @@ void handle_read_command(char* filename);
 void handle_write_command(char* filename, int sentence_idx);
 void handle_stream_command(char* filename);
 void handle_undo_command(char* filename);
+void handle_checkpoint_command(char* filename, char* tag);
+void handle_viewcheckpoint_command(char* filename, char* tag);
+void handle_revert_command(char* filename, char* tag);
+void handle_listcheckpoints_command(char* filename);
+void handle_createfolder_command(char* foldername);
+void handle_viewfolder_command(char* foldername);
+void handle_move_command(char* filename, char* foldername);
+
+// Utility function to trim leading and trailing whitespace
+void trim_whitespace(char* str) {
+    if (str == NULL || *str == '\0') return;
+    
+    // Trim leading spaces
+    char* start = str;
+    while (*start && isspace((unsigned char)*start)) {
+        start++;
+    }
+    
+    // Trim trailing spaces
+    char* end = start + strlen(start) - 1;
+    while (end >= start && isspace((unsigned char)*end)) {
+        *end = '\0';
+        end--;
+    }
+    
+    // Shift string if we trimmed leading spaces
+    if (start != str) {
+        memmove(str, start, strlen(start) + 1);
+    }
+}
 
 void handle_sigint(int sig __attribute__((unused))) {
     log_message("INFO", "SIGINT received. Shutting down client.");
+    client_running = 0;
+    close(nm_sock_fd);
+    printf("\nClient shutdown.\n");
+    exit(0);
+}
+
+void handle_sigtstp(int sig __attribute__((unused))) {
+    log_message("INFO", "SIGTSTP received. Shutting down client.");
     client_running = 0;
     close(nm_sock_fd);
     printf("\nClient shutdown.\n");
@@ -96,6 +137,7 @@ void command_loop(const char* username) {
         // Handle special commands that need direct SS connection
         if (strncmp(line_buffer, "READ ", 5) == 0) {
             char* filename = line_buffer + 5;
+            trim_whitespace(filename);
             handle_read_command(filename);
             continue;
         }
@@ -104,6 +146,7 @@ void command_loop(const char* username) {
             // Format: WRITE <filename> <sentence_idx>
             char* token = strtok(line_buffer + 6, " ");
             char* filename = token;
+            trim_whitespace(filename);
             token = strtok(NULL, " ");
             int sentence_idx = token ? atoi(token) : 0;
             
@@ -113,15 +156,241 @@ void command_loop(const char* username) {
         
         if (strncmp(line_buffer, "STREAM ", 7) == 0) {
             char* filename = line_buffer + 7;
+            trim_whitespace(filename);
             handle_stream_command(filename);
             continue;
-        }
+        }        
         
         if (strncmp(line_buffer, "UNDO ", 5) == 0) {
             char* filename = line_buffer + 5;
+            trim_whitespace(filename);
             handle_undo_command(filename);
             continue;
         }
+
+        // Folder commands
+        if (strncmp(line_buffer, "CREATEFOLDER ", 13) == 0) {
+            char* foldername = line_buffer + 13;
+            trim_whitespace(foldername);
+            handle_createfolder_command(foldername);
+            continue;
+        }
+        
+        if (strncmp(line_buffer, "VIEWFOLDER ", 11) == 0) {
+            char* foldername = line_buffer + 11;
+            trim_whitespace(foldername);
+            handle_viewfolder_command(foldername);
+            continue;
+        }
+        
+        if (strncmp(line_buffer, "MOVE ", 5) == 0) {
+            char* token = strtok(line_buffer + 5, " ");
+            char* filename = token;
+            trim_whitespace(filename);
+            token = strtok(NULL, " ");
+            char* foldername = token;
+            if (foldername) trim_whitespace(foldername);
+            handle_move_command(filename, foldername);
+            continue;
+        }
+
+        // Checkpoint commands
+        if (strncmp(line_buffer, "CHECKPOINT ", 11) == 0) {
+            char* token = strtok(line_buffer + 11, " ");
+            char* filename = token;
+            trim_whitespace(filename);
+            token = strtok(NULL, " ");
+            char* tag = token;
+            if (tag) trim_whitespace(tag);
+            handle_checkpoint_command(filename, tag);
+            continue;
+        }
+
+        if (strncmp(line_buffer, "VIEWCHECKPOINT ", 15) == 0) {
+            char* token = strtok(line_buffer + 15, " ");
+            char* filename = token;
+            trim_whitespace(filename);
+            token = strtok(NULL, " ");
+            char* tag = token;
+            if (tag) trim_whitespace(tag);
+            handle_viewcheckpoint_command(filename, tag);
+            continue;
+        }
+
+        if (strncmp(line_buffer, "REVERT ", 7) == 0) {
+            char* token = strtok(line_buffer + 7, " ");
+            char* filename = token;
+            trim_whitespace(filename);
+            token = strtok(NULL, " ");
+            char* tag = token;
+            if (tag) trim_whitespace(tag);
+            handle_revert_command(filename, tag);
+            continue;
+        }
+
+        if (strncmp(line_buffer, "LISTCHECKPOINTS ", 16) == 0) {
+            char* filename = line_buffer + 16;
+            trim_whitespace(filename);
+            handle_listcheckpoints_command(filename);
+            continue;
+        }
+
+        // Other commands that need parsing
+        if (strncmp(line_buffer, "CREATE ", 7) == 0) {
+            char* filename = line_buffer + 7;
+            trim_whitespace(filename);
+            char request[MAX_BUFFER];
+            snprintf(request, sizeof(request), "CREATE %s\n", filename);
+            send(nm_sock_fd, request, strlen(request), 0);
+            read_server_response();
+            continue;
+        }
+
+        if (strncmp(line_buffer, "DELETE ", 7) == 0) {
+            char* filename = line_buffer + 7;
+            trim_whitespace(filename);
+            char request[MAX_BUFFER];
+            snprintf(request, sizeof(request), "DELETE %s\n", filename);
+            send(nm_sock_fd, request, strlen(request), 0);
+            read_server_response();
+            continue;
+        }
+
+        if (strncmp(line_buffer, "EXEC ", 5) == 0) {
+            char* filename = line_buffer + 5;
+            trim_whitespace(filename);
+            char request[MAX_BUFFER];
+            snprintf(request, sizeof(request), "EXEC %s\n", filename);
+            send(nm_sock_fd, request, strlen(request), 0);
+            read_server_response();
+            continue;
+        }
+
+        if (strncmp(line_buffer, "INFO ", 5) == 0) {
+            char* filename = line_buffer + 5;
+            trim_whitespace(filename);
+            char request[MAX_BUFFER];
+            snprintf(request, sizeof(request), "INFO %s\n", filename);
+            send(nm_sock_fd, request, strlen(request), 0);
+            read_server_response();
+            continue;
+        }
+
+        if (strncmp(line_buffer, "ADDACCESS ", 10) == 0) {
+            char* token = strtok(line_buffer + 10, " ");
+            char* flag = token;
+            if (flag) trim_whitespace(flag);
+            token = strtok(NULL, " ");
+            char* filename = token;
+            if (filename) trim_whitespace(filename);
+            token = strtok(NULL, " ");
+            char* username_arg = token;
+            if (username_arg) trim_whitespace(username_arg);
+            
+            if (flag && filename && username_arg) {
+                char request[MAX_BUFFER];
+                snprintf(request, sizeof(request), "ADDACCESS %s %s %s\n", flag, filename, username_arg);
+                send(nm_sock_fd, request, strlen(request), 0);
+                read_server_response();
+            } else {
+                printf("ERROR: Usage ADDACCESS -R/-W <file> <user>\n");
+            }
+            continue;
+        }
+
+        if (strncmp(line_buffer, "REMACCESS ", 10) == 0) {
+            char* token = strtok(line_buffer + 10, " ");
+            char* filename = token;
+            if (filename) trim_whitespace(filename);
+            token = strtok(NULL, " ");
+            char* username_arg = token;
+            if (username_arg) trim_whitespace(username_arg);
+            
+            if (filename && username_arg) {
+                char request[MAX_BUFFER];
+                snprintf(request, sizeof(request), "REMACCESS %s %s\n", filename, username_arg);
+                send(nm_sock_fd, request, strlen(request), 0);
+                read_server_response();
+            } else {
+                printf("ERROR: Usage REMACCESS <file> <user>\n");
+            }
+            continue;
+        }
+
+        if (strncmp(line_buffer, "REQUESTACCESS ", 14) == 0) {
+            char* token = strtok(line_buffer + 14, " ");
+            char* filename = token;
+            if (filename) trim_whitespace(filename);
+            token = strtok(NULL, " ");
+            char* access_type = token;
+            if (access_type) trim_whitespace(access_type);
+            
+            if (filename && access_type) {
+                char request[MAX_BUFFER];
+                snprintf(request, sizeof(request), "REQUESTACCESS %s %s\n", filename, access_type);
+                send(nm_sock_fd, request, strlen(request), 0);
+                read_server_response();
+            } else {
+                printf("ERROR: Usage REQUESTACCESS <file> <R|W>\n");
+            }
+            continue;
+        }
+
+        if (strncmp(line_buffer, "LISTACCESSREQUESTS ", 19) == 0) {
+            char* filename = line_buffer + 19;
+            trim_whitespace(filename);
+            char request[MAX_BUFFER];
+            snprintf(request, sizeof(request), "LISTACCESSREQUESTS %s\n", filename);
+            send(nm_sock_fd, request, strlen(request), 0);
+            read_server_response();
+            continue;
+        }
+
+        if (strncmp(line_buffer, "APPROVEREQUEST ", 15) == 0) {
+            char* token = strtok(line_buffer + 15, " ");
+            char* filename = token;
+            if (filename) trim_whitespace(filename);
+            token = strtok(NULL, " ");
+            char* username_arg = token;
+            if (username_arg) trim_whitespace(username_arg);
+            token = strtok(NULL, " ");
+            char* access_type = token;
+            if (access_type) trim_whitespace(access_type);
+            
+            if (filename && username_arg && access_type) {
+                char request[MAX_BUFFER];
+                snprintf(request, sizeof(request), "APPROVEREQUEST %s %s %s\n", filename, username_arg, access_type);
+                send(nm_sock_fd, request, strlen(request), 0);
+                read_server_response();
+            } else {
+                printf("ERROR: Usage APPROVEREQUEST <file> <user> <R|W>\n");
+            }
+            continue;
+        }
+
+        if (strncmp(line_buffer, "DENYREQUEST ", 12) == 0) {
+            char* token = strtok(line_buffer + 12, " ");
+            char* filename = token;
+            if (filename) trim_whitespace(filename);
+            token = strtok(NULL, " ");
+            char* username_arg = token;
+            if (username_arg) trim_whitespace(username_arg);
+            token = strtok(NULL, " ");
+            char* access_type = token;
+            if (access_type) trim_whitespace(access_type);
+            
+            if (filename && username_arg && access_type) {
+                char request[MAX_BUFFER];
+                snprintf(request, sizeof(request), "DENYREQUEST %s %s %s\n", filename, username_arg, access_type);
+                send(nm_sock_fd, request, strlen(request), 0);
+                read_server_response();
+            } else {
+                printf("ERROR: Usage DENYREQUEST <file> <user> <R|W>\n");
+            }
+            continue;
+        }
+
+        // LIST and VIEW commands can be sent as-is (no arguments to trim)
 
         // --- Send Command to Name Server ---
         strcat(line_buffer, "\n"); // Add newline back
@@ -199,7 +468,7 @@ void handle_read_command(char* filename) {
     send(ss_sock, ss_request, strlen(ss_request), 0);
     
     // Read and display file content
-    char buffer[MAX_BUFFER];
+    char buffer[8192];  // Larger buffer for large files
     printf("\n--- File Content: %s ---\n", filename);
     while ((bytes = read(ss_sock, buffer, sizeof(buffer) - 1)) > 0) {
         buffer[bytes] = '\0';
@@ -339,6 +608,29 @@ void handle_write_command(char* filename, int sentence_idx) {
         
         // Send each line immediately to SS
         send(ss_sock, line, strlen(line), 0);
+        
+        // Check for immediate error response (e.g., word index out of bounds)
+        // Use non-blocking read with timeout to check if server sent error
+        fd_set read_fds;
+        struct timeval tv;
+        FD_ZERO(&read_fds);
+        FD_SET(ss_sock, &read_fds);
+        tv.tv_sec = 0;
+        tv.tv_usec = 100000; // 100ms timeout
+        
+        int select_result = select(ss_sock + 1, &read_fds, NULL, NULL, &tv);
+        if (select_result > 0) {
+            // Data available to read - likely an error message
+            char error_response[MAX_BUFFER];
+            ssize_t err_bytes = read(ss_sock, error_response, sizeof(error_response) - 1);
+            if (err_bytes > 0) {
+                error_response[err_bytes] = '\0';
+                // Only print if it's an error (not empty or write success)
+                if (strstr(error_response, "ERROR") != NULL) {
+                    printf("%s", error_response);
+                }
+            }
+        }
     }
     
     // Get response from Storage Server (only if ETIRW was typed manually)
@@ -489,12 +781,232 @@ void handle_undo_command(char* filename) {
     close(ss_sock);
 }
 
+// Handle CHECKPOINT command
+void handle_checkpoint_command(char* filename, char* tag) {
+    char request[MAX_BUFFER]; 
+    snprintf(request, sizeof(request), "CHECKPOINT %s %s\n", filename, tag);
+    send(nm_sock_fd, request, strlen(request), 0);
+    char response[MAX_BUFFER]; 
+    ssize_t bytes = read(nm_sock_fd, response, sizeof(response)-1);
+    if (bytes <= 0) { 
+        printf("ERROR: Name Server disconnected.\n"); 
+        return; 
+    }
+    response[bytes] = '\0';
+    if (strncmp(response, "CHECKPOINT_INFO ", 16) != 0) { 
+        printf("%s", response); 
+        return; 
+    }
+    char ss_ip[INET_ADDRSTRLEN]; 
+    int ss_port; 
+    sscanf(response+16, "%s %d", ss_ip, &ss_port);
+    int ss = socket(AF_INET, SOCK_STREAM, 0); 
+    if (ss<0){ 
+        printf("ERROR: Cannot create socket.\n"); 
+        return; 
+    }
+    struct sockaddr_in addr; 
+    memset(&addr,0,sizeof(addr)); 
+    addr.sin_family=AF_INET; 
+    addr.sin_port=htons(ss_port); 
+    inet_pton(AF_INET, ss_ip, &addr.sin_addr);
+    if (connect(ss,(struct sockaddr*)&addr,sizeof(addr))<0){ 
+        printf("ERROR: Cannot connect to Storage Server.\n"); 
+        close(ss); 
+        return; 
+    }
+    char ss_req[MAX_BUFFER]; 
+    snprintf(ss_req, sizeof(ss_req), "CHECKPOINT %s %s\n", filename, tag); 
+    send(ss, ss_req, strlen(ss_req), 0);
+    char buf[MAX_BUFFER]; 
+    bytes = read(ss, buf, sizeof(buf)-1); 
+    if (bytes>0){ 
+        buf[bytes]='\0'; 
+        printf("%s", buf);
+    } 
+    close(ss);
+}
+
+// Handle VIEWCHECKPOINT command
+void handle_viewcheckpoint_command(char* filename, char* tag) {
+    char request[MAX_BUFFER]; 
+    snprintf(request, sizeof(request), "VIEWCHECKPOINT %s %s\n", filename, tag);
+    send(nm_sock_fd, request, strlen(request), 0);
+    char response[MAX_BUFFER]; 
+    ssize_t bytes = read(nm_sock_fd, response, sizeof(response)-1);
+    if (bytes <= 0) { 
+        printf("ERROR: Name Server disconnected.\n"); 
+        return; 
+    }
+    response[bytes] = '\0';
+    if (strncmp(response, "VIEWCHECKPOINT_INFO ", 20) != 0) { 
+        printf("%s", response); 
+        return; 
+    }
+    char ss_ip[INET_ADDRSTRLEN]; 
+    int ss_port; 
+    sscanf(response+20, "%s %d", ss_ip, &ss_port);
+    int ss = socket(AF_INET, SOCK_STREAM, 0); 
+    if (ss<0){ 
+        printf("ERROR: Cannot create socket.\n"); 
+        return; 
+    }
+    struct sockaddr_in addr; 
+    memset(&addr,0,sizeof(addr)); 
+    addr.sin_family=AF_INET; 
+    addr.sin_port=htons(ss_port); 
+    inet_pton(AF_INET, ss_ip, &addr.sin_addr);
+    if (connect(ss,(struct sockaddr*)&addr,sizeof(addr))<0){ 
+        printf("ERROR: Cannot connect to Storage Server.\n"); 
+        close(ss); 
+        return; 
+    }
+    char ss_req[MAX_BUFFER]; 
+    snprintf(ss_req, sizeof(ss_req), "VIEWCHECKPOINT %s %s\n", filename, tag); 
+    send(ss, ss_req, strlen(ss_req), 0);
+    char buffer[MAX_BUFFER]; 
+    printf("\n--- Checkpoint Content: %s [%s] ---\n", filename, tag);
+    while ((bytes = read(ss, buffer, sizeof(buffer)-1))>0){ 
+        buffer[bytes]='\0'; 
+        if (strstr(buffer, "END_OF_FILE")){ 
+            char* p=strstr(buffer, "\nEND_OF_FILE"); 
+            if(p) *p='\0'; 
+            printf("%s", buffer); 
+            break;
+        } 
+        printf("%s", buffer);
+    } 
+    printf("\n--- End ---\n"); 
+    close(ss);
+}
+
+// Handle REVERT command
+void handle_revert_command(char* filename, char* tag) {
+    char request[MAX_BUFFER]; 
+    snprintf(request, sizeof(request), "REVERT %s %s\n", filename, tag);
+    send(nm_sock_fd, request, strlen(request), 0);
+    char response[MAX_BUFFER]; 
+    ssize_t bytes = read(nm_sock_fd, response, sizeof(response)-1);
+    if (bytes <= 0) { 
+        printf("ERROR: Name Server disconnected.\n"); 
+        return; 
+    }
+    response[bytes] = '\0';
+    if (strncmp(response, "REVERT_INFO ", 12) != 0) { 
+        printf("%s", response); 
+        return; 
+    }
+    char ss_ip[INET_ADDRSTRLEN]; 
+    int ss_port; 
+    sscanf(response+12, "%s %d", ss_ip, &ss_port);
+    int ss = socket(AF_INET, SOCK_STREAM, 0); 
+    if (ss<0){ 
+        printf("ERROR: Cannot create socket.\n"); 
+        return; 
+    }
+    struct sockaddr_in addr; 
+    memset(&addr,0,sizeof(addr)); 
+    addr.sin_family=AF_INET; 
+    addr.sin_port=htons(ss_port); 
+    inet_pton(AF_INET, ss_ip, &addr.sin_addr);
+    if (connect(ss,(struct sockaddr*)&addr,sizeof(addr))<0){ 
+        printf("ERROR: Cannot connect to Storage Server.\n"); 
+        close(ss); 
+        return; 
+    }
+    char ss_req[MAX_BUFFER]; 
+    snprintf(ss_req, sizeof(ss_req), "REVERT %s %s\n", filename, tag); 
+    send(ss, ss_req, strlen(ss_req), 0);
+    char buf[MAX_BUFFER]; 
+    bytes = read(ss, buf, sizeof(buf)-1); 
+    if (bytes>0){ 
+        buf[bytes]='\0'; 
+        printf("%s", buf);
+    } 
+    close(ss);
+}
+
+// Handle LISTCHECKPOINTS command
+void handle_listcheckpoints_command(char* filename) {
+    char request[MAX_BUFFER]; 
+    snprintf(request, sizeof(request), "LISTCHECKPOINTS %s\n", filename);
+    send(nm_sock_fd, request, strlen(request), 0);
+    char response[MAX_BUFFER]; 
+    ssize_t bytes = read(nm_sock_fd, response, sizeof(response)-1);
+    if (bytes <= 0) { 
+        printf("ERROR: Name Server disconnected.\n"); 
+        return; 
+    }
+    response[bytes] = '\0';
+    if (strncmp(response, "LISTCHECKPOINTS_INFO ", 21) != 0) { 
+        printf("%s", response); 
+        return; 
+    }
+    char ss_ip[INET_ADDRSTRLEN]; 
+    int ss_port; 
+    sscanf(response+21, "%s %d", ss_ip, &ss_port);
+    int ss = socket(AF_INET, SOCK_STREAM, 0); 
+    if (ss<0){ 
+        printf("ERROR: Cannot create socket.\n"); 
+        return; 
+    }
+    struct sockaddr_in addr; 
+    memset(&addr,0,sizeof(addr)); 
+    addr.sin_family=AF_INET; 
+    addr.sin_port=htons(ss_port); 
+    inet_pton(AF_INET, ss_ip, &addr.sin_addr);
+    if (connect(ss,(struct sockaddr*)&addr,sizeof(addr))<0){ 
+        printf("ERROR: Cannot connect to Storage Server.\n"); 
+        close(ss); 
+        return; 
+    }
+    char ss_req[MAX_BUFFER]; 
+    snprintf(ss_req, sizeof(ss_req), "LISTCHECKPOINTS %s\n", filename); 
+    send(ss, ss_req, strlen(ss_req), 0);
+    char buf[MAX_BUFFER]; 
+    while ((bytes=read(ss, buf, sizeof(buf)-1))>0){ 
+        buf[bytes]='\0'; 
+        printf("%s", buf); 
+        if (bytes < (ssize_t)sizeof(buf)-1) break; 
+    }
+    close(ss);
+}
+
+// Handle CREATEFOLDER command
+void handle_createfolder_command(char* foldername) {
+    char request[MAX_BUFFER];
+    snprintf(request, sizeof(request), "CREATEFOLDER %s\n", foldername);
+    send(nm_sock_fd, request, strlen(request), 0);
+    read_server_response();
+}
+
+// Handle VIEWFOLDER command
+void handle_viewfolder_command(char* foldername) {
+    char request[MAX_BUFFER];
+    snprintf(request, sizeof(request), "VIEWFOLDER %s\n", foldername);
+    send(nm_sock_fd, request, strlen(request), 0);
+    read_server_response();
+}
+
+// Handle MOVE command
+void handle_move_command(char* filename, char* foldername) {
+    if (!foldername) {
+        printf("ERROR: MOVE requires both filename and foldername.\n");
+        return;
+    }
+    char request[MAX_BUFFER];
+    snprintf(request, sizeof(request), "MOVE %s %s\n", filename, foldername);
+    send(nm_sock_fd, request, strlen(request), 0);
+    read_server_response();
+}
+
 int main() {
     struct sockaddr_in nm_addr;
     char username[100];
     char register_buffer[MAX_BUFFER];
 
     signal(SIGINT, handle_sigint);
+    signal(SIGTSTP, handle_sigtstp);  // Handle Ctrl+Z
 
     // --- 1. Create Socket ---
     // This socket will be used for the *entire* connection
@@ -584,6 +1096,18 @@ int main() {
     printf("  INFO <file>                   - Get file information\n");
     printf("  ADDACCESS -R/-W <file> <user> - Grant read/write access\n");
     printf("  REMACCESS <file> <user>       - Remove access\n");
+    printf("  CHECKPOINT <file> <tag>       - Save a named checkpoint snapshot\n");
+    printf("  LISTCHECKPOINTS <file>        - List available checkpoints\n");
+    printf("  VIEWCHECKPOINT <file> <tag>   - View content of a checkpoint\n");
+    printf("  REVERT <file> <tag>           - Restore file to a checkpoint\n");
+    printf("  CREATEFOLDER <folder>         - Create a folder/subfolder\n");
+    printf("  VIEWFOLDER <folder>           - List contents of a folder\n");
+    printf("  VIEWFOLDERS [-a] [-l]         - List all folders (flags: -a=all, -l=details)\n");
+    printf("  MOVE <file> <folder>          - Move file to a folder\n");
+    printf("  REQUESTACCESS <file> <R|W>    - Request read or write access\n");
+    printf("  LISTACCESSREQUESTS <file>     - List pending requests (owner)\n");
+    printf("  APPROVEREQUEST <file> <user> <R|W> - Owner approves request\n");
+    printf("  DENYREQUEST <file> <user> <R|W>    - Owner denies request\n");
     printf("  exit                          - Exit client\n\n");
 
     // --- 7. Enter command loop ---
