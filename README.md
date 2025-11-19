@@ -1490,15 +1490,6 @@ This implementation includes two **unique features** beyond standard NFS:
 
 ---
 
-## Documentation
-
-- **[COMMANDS.md](COMMANDS.md)** - Complete command reference with examples
-- **[ERROR_CODES_DOCUMENTATION.md](ERROR_CODES_DOCUMENTATION.md)** - All error codes explained
-- **[RESOURCE_CONTENTION_PROTECTION.md](RESOURCE_CONTENTION_PROTECTION.md)** - Locking mechanism details
-- **[VIEWFOLDERS_FEATURE.md](VIEWFOLDERS_FEATURE.md)** - VIEWFOLDERS unique feature documentation
-
----
-
 ## License
 
 This project is for educational purposes only.
