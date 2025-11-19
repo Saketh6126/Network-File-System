@@ -1427,22 +1427,7 @@ This implementation includes two **unique features** beyond standard NFS:
 - System organization overview
 - Finding shared folders
 
-### 2. STATS Dashboard
-**Location:** `name_server.c` (lines 2580+), `client.c`
-
-**Features:**
-- Real-time system statistics
-- Total files, folders, storage servers
-- Word count and character count aggregation
-- Per-server statistics breakdown
-- Visual ASCII art formatting with emojis
-
-**Use Cases:**
-- System health monitoring
-- Capacity planning
-- Usage analytics
-
-### 3. Resource Contention Protection
+### 2. Resource Contention Protection
 **Location:** `storage_server.c`, `name_server.c`
 
 **Features:**
@@ -1468,25 +1453,6 @@ This implementation includes two **unique features** beyond standard NFS:
 - **Lock Management:** Automatic cleanup on disconnect
 - **Checkpoint Storage:** Persistent across restarts
 - **Word Counting:** Excludes newline tokens for accurate counts
-
----
-
-## Future Enhancements
-
-- [x] User authentication with password protection
-- [x] Checkpoint and version control system
-- [x] Resource contention protection
-- [x] Comprehensive error code system
-- [x] Folder organization and navigation
-- [ ] Multi-level undo/redo
-- [ ] File compression for large files
-- [ ] Encryption for secure storage
-- [ ] Load balancing across storage servers
-- [ ] Automatic replication on server failure
-- [ ] Full-text search across files
-- [ ] User groups and role-based access control
-- [ ] Audit logs for compliance
-- [ ] Web-based GUI interface
 
 ---
 
