@@ -1,9 +1,3 @@
-/*
- * - It registers itself with the Name Server on startup.
- * - It listens on its own port for commands (from NM or Clients).
- * - Its main job is to store, read, and write file *content*.
-*/
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,17 +8,24 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/time.h>
 #include <dirent.h>
 #include <time.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <errno.h>
 
 #include "logger.h"
 #include "error_codes.h"
 
 // The NM's address is hardcoded, as per project spec
-#define NM_IP "127.0.0.1"
-#define NM_PORT 8080
+// Default values - can be overridden by environment variables or command line
+#define DEFAULT_NM_IP "127.0.0.1"
+#define DEFAULT_NM_PORT 8080
+
+// Global variables for configurable connection
+char NM_IP[256] = DEFAULT_NM_IP;
+int NM_PORT = DEFAULT_NM_PORT;
 #define MAX_CONNECTIONS 10
 #define MAX_BUFFER 1024
 
@@ -41,6 +42,7 @@ typedef struct {
     char username[100];
     int sock_fd;
     time_t lock_time;
+    char original_sentence[MAX_BUFFER * 2]; // Store original sentence content for content-based matching
 } SentenceLock;
 
 // File-level write lock (prevents concurrent writes to same file)
@@ -90,6 +92,9 @@ static void sanitize_tag(char *tag) {
     }
 }
 
+// Forward declarations
+int split_sentences(const char* text, char sentences[][MAX_BUFFER * 2], int max_sentences);
+
 // Check if sentence is locked
 int is_sentence_locked(const char* filename, int sentence_idx, const char* username) {
     pthread_mutex_lock(&locks_mutex);
@@ -121,6 +126,37 @@ int acquire_sentence_lock(const char* filename, int sentence_idx, const char* us
         }
     }
     
+    // Read file and snapshot the original sentence content
+    char original_content[MAX_BUFFER * 2] = {0};
+    char filepath[MAX_BUFFER];
+    snprintf(filepath, sizeof(filepath), "%s/%s", storage_dir, filename);
+    
+    FILE* file = fopen(filepath, "r");
+    if (file) {
+        char content[MAX_BUFFER * 10] = {0};
+        char temp[MAX_BUFFER];
+        while (fgets(temp, sizeof(temp), file)) {
+            strcat(content, temp);
+        }
+        fclose(file);
+        
+        // Remove trailing spaces
+        int len = strlen(content);
+        while (len > 0 && content[len-1] == ' ') {
+            content[--len] = '\0';
+        }
+        
+        // Split into sentences to get original content
+        char (*sentences)[MAX_BUFFER * 2] = malloc(100 * sizeof(*sentences));
+        if (sentences) {
+            int num_sentences = split_sentences(content, sentences, 100);
+            if (sentence_idx >= 0 && sentence_idx < num_sentences) {
+                strncpy(original_content, sentences[sentence_idx], sizeof(original_content) - 1);
+            }
+            free(sentences);
+        }
+    }
+    
     // Acquire lock
     if (num_locks < MAX_LOCKS) {
         strcpy(active_locks[num_locks].filename, filename);
@@ -128,11 +164,32 @@ int acquire_sentence_lock(const char* filename, int sentence_idx, const char* us
         strcpy(active_locks[num_locks].username, username);
         active_locks[num_locks].sock_fd = sock_fd;
         active_locks[num_locks].lock_time = time(NULL);
+        strncpy(active_locks[num_locks].original_sentence, original_content, sizeof(active_locks[num_locks].original_sentence) - 1);
+        active_locks[num_locks].original_sentence[sizeof(active_locks[num_locks].original_sentence) - 1] = '\0';
         num_locks++;
     }
     
     pthread_mutex_unlock(&locks_mutex);
     return 1; // Lock acquired
+}
+
+// Get original sentence content for a lock (for content-based matching during merge)
+int get_original_sentence_for_lock(const char* filename, int sentence_idx, const char* username, char* out_buffer, size_t buffer_size) {
+    pthread_mutex_lock(&locks_mutex);
+    
+    for (int i = 0; i < num_locks; i++) {
+        if (strcmp(active_locks[i].filename, filename) == 0 && 
+            active_locks[i].sentence_idx == sentence_idx &&
+            strcmp(active_locks[i].username, username) == 0) {
+            strncpy(out_buffer, active_locks[i].original_sentence, buffer_size - 1);
+            out_buffer[buffer_size - 1] = '\0';
+            pthread_mutex_unlock(&locks_mutex);
+            return 1; // Found
+        }
+    }
+    
+    pthread_mutex_unlock(&locks_mutex);
+    return 0; // Not found
 }
 
 // Release sentence lock
@@ -646,12 +703,30 @@ void handle_write_interactive(int client_sock_fd, const char* filename, int sent
                         
                         // Only merge if there are sentences to merge
                         if (current_num > 0) {
-                            // Merge: Replace only OUR sentence in the current version
-                            if (sentence_idx < current_num && sentence_idx < num_sentences) {
-                                // Copy our edited sentence into the current file's sentence array
-                                strcpy(current_sentences[sentence_idx], sentences[sentence_idx]);
+                            // Get original sentence content from lock for content-based matching
+                            char original_sentence[MAX_BUFFER * 2] = {0};
+                            int found_original = get_original_sentence_for_lock(filename, sentence_idx, username, original_sentence, sizeof(original_sentence));
+                            
+                            // CONTENT-BASED MERGE: Find which sentence in current file matches our original
+                            int target_sentence_idx = -1;
+                            if (found_original && strlen(original_sentence) > 0) {
+                                // Search for matching sentence by content
+                                for (int i = 0; i < current_num; i++) {
+                                    if (strcmp(current_sentences[i], original_sentence) == 0) {
+                                        target_sentence_idx = i;
+                                        break;
+                                    }
+                                }
+                            } else {
+                                // Fallback to index-based if no original content (shouldn't happen)
+                                target_sentence_idx = sentence_idx;
+                            }
+                            
+                            if (target_sentence_idx >= 0 && target_sentence_idx < current_num && sentence_idx < num_sentences) {
+                                // Found the original sentence - replace it with our edited version
+                                strcpy(current_sentences[target_sentence_idx], sentences[sentence_idx]);
                             } else if (sentence_idx < num_sentences) {
-                                // Our sentence is new, append it
+                                // Our sentence is new (original not found), append it
                                 strcpy(current_sentences[current_num++], sentences[sentence_idx]);
                             }
                             
@@ -1514,7 +1589,16 @@ void* handle_client_connection(void* arg) {
             }
             char *fn = filename;
             char dir_path[PATH_MAX];
+            char file_path[PATH_MAX];
             snprintf(dir_path, sizeof(dir_path), "%s/%s/%s", storage_dir, CHECKPOINTS_DIR, fn);
+            snprintf(file_path, sizeof(file_path), "%s/%s", storage_dir, fn);
+
+            // Get current file modification time
+            struct stat file_stat;
+            time_t file_mtime = 0;
+            if (stat(file_path, &file_stat) == 0) {
+                file_mtime = file_stat.st_mtime;
+            }
 
             DIR *dir = opendir(dir_path);
             if (!dir) { 
@@ -1525,6 +1609,18 @@ void* handle_client_connection(void* arg) {
             int any = 0;
             while ((de = readdir(dir)) != NULL) {
                 if (strcmp(de->d_name, ".")==0 || strcmp(de->d_name, "..")==0) continue;
+                
+                // Check checkpoint creation time - only show if created before or at current file time
+                char cp_path[PATH_MAX];
+                snprintf(cp_path, sizeof(cp_path), "%s/%s", dir_path, de->d_name);
+                struct stat cp_stat;
+                if (file_mtime > 0 && stat(cp_path, &cp_stat) == 0) {
+                    // Only show checkpoints created before/at the current file state
+                    if (cp_stat.st_mtime > file_mtime) {
+                        continue; // Skip future checkpoints
+                    }
+                }
+                
                 if (!any) any = 1;
                 // Trim .snap suffix for nicer tag display
                 char namebuf[PATH_MAX];
@@ -1592,11 +1688,29 @@ void* handle_client_connection(void* arg) {
                 continue; 
             }
 
-            char dest_path[PATH_MAX], temp_path[PATH_MAX];
+            char dest_path[PATH_MAX], temp_path[PATH_MAX], backup_path[PATH_MAX];
             snprintf(dest_path, sizeof(dest_path), "%s/%s", storage_dir, fn);
             snprintf(temp_path, sizeof(temp_path), "%s/%s.tmp", storage_dir, fn);
+            snprintf(backup_path, sizeof(backup_path), "%s/%s.bak", storage_dir, fn);
 
             pthread_mutex_lock(&file_mutex);
+            
+            // Save current state as undo backup BEFORE reverting
+            if (access(dest_path, F_OK) == 0) {
+                // Copy current file to backup for UNDO
+                FILE *src_file = fopen(dest_path, "r");
+                FILE *bak_file = fopen(backup_path, "w");
+                if (src_file && bak_file) {
+                    char bak_buf[4096];
+                    size_t bak_n;
+                    while ((bak_n = fread(bak_buf, 1, sizeof(bak_buf), src_file)) > 0) {
+                        fwrite(bak_buf, 1, bak_n, bak_file);
+                    }
+                    fclose(src_file);
+                    fclose(bak_file);
+                }
+            }
+            
             FILE *tmp = fopen(temp_path, "w");
             if (!tmp) { 
                 fclose(cp); 
@@ -1696,10 +1810,20 @@ void register_with_name_server(int ss_port) {
     }
 
     // --- 3. Connect to NM ---
+    // Set connection timeout to avoid long waits
+    struct timeval timeout;
+    timeout.tv_sec = 5;  // 5 second timeout
+    timeout.tv_usec = 0;
+    setsockopt(nm_sock_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(nm_sock_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    
     // `connect()` is a "blocking" call that attempts
     // to establish a TCP connection to the server.
     if (connect(nm_sock_fd, (struct sockaddr*)&nm_addr, sizeof(nm_addr)) < 0) {
-        log_message("ERROR", "Could not connect to Name Server");
+        char err_msg[MAX_BUFFER];
+        snprintf(err_msg, sizeof(err_msg), "Could not connect to Name Server at %s:%d - %s", 
+                 NM_IP, NM_PORT, strerror(errno));
+        log_message("ERROR", err_msg);
         close(nm_sock_fd);
         return;
     }
@@ -1744,17 +1868,62 @@ void register_with_name_server(int ss_port) {
     close(nm_sock_fd);
 }
 
+void print_usage_ss(const char* program) {
+    printf("Usage: %s <PORT> [NAME_SERVER_IP] [NAME_SERVER_PORT]\n", program);
+    printf("\n");
+    printf("Arguments:\n");
+    printf("  PORT              Port number for this storage server (required)\n");
+    printf("  NAME_SERVER_IP    IP address of Name Server (default: 127.0.0.1)\n");
+    printf("  NAME_SERVER_PORT  Port of Name Server (default: 8080)\n");
+    printf("\n");
+    printf("Environment Variables:\n");
+    printf("  NM_IP    Name Server IP address\n");
+    printf("  NM_PORT  Name Server port\n");
+    printf("\n");
+    printf("Examples:\n");
+    printf("  %s 9000                           # Port 9000, localhost Name Server\n", program);
+    printf("  %s 9000 192.168.1.100             # Remote Name Server at default port\n", program);
+    printf("  %s 9000 192.168.1.100 9090        # Remote Name Server with custom port\n", program);
+    printf("  NM_IP=192.168.1.100 %s 9000       # Using environment variable\n", program);
+}
+
 int main(int argc, char *argv[]) {
     // Fulfills "numbered via cli"
-    if (argc != 2) {
-        fprintf(stderr, "Usage: %s <port_number>\n", argv[0]);
-        exit(EXIT_FAILURE);
+    if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
+        print_usage_ss(argv[0]);
+        exit((argc < 2) ? EXIT_FAILURE : EXIT_SUCCESS);
     }
+    
     int ss_port = atoi(argv[1]);
     if (ss_port <= 1024) {
         log_message("ERROR", "Port must be > 1024");
         exit(EXIT_FAILURE);
     }
+    
+    // Configure Name Server IP and Port from environment
+    char* env_ip = getenv("NM_IP");
+    char* env_port = getenv("NM_PORT");
+    
+    if (env_ip) {
+        strncpy(NM_IP, env_ip, sizeof(NM_IP) - 1);
+    }
+    if (env_port) {
+        NM_PORT = atoi(env_port);
+    }
+    
+    // Command line arguments override environment variables
+    if (argc >= 3) {
+        strncpy(NM_IP, argv[2], sizeof(NM_IP) - 1);
+        NM_IP[sizeof(NM_IP) - 1] = '\0';
+    }
+    if (argc >= 4) {
+        NM_PORT = atoi(argv[3]);
+    }
+    
+    printf("\n=== Storage Server Configuration ===\n");
+    printf("  Port:        %d\n", ss_port);
+    printf("  Name Server: %s:%d\n", NM_IP, NM_PORT);
+    printf("=====================================\n\n");
 
     // Set storage directory based on port (each SS has its own directory)
     snprintf(storage_dir, sizeof(storage_dir), "./ss_storage_%d", ss_port);
@@ -1789,7 +1958,14 @@ int main(int argc, char *argv[]) {
     ss_addr.sin_port = htons(ss_port); // Use the port from CLI
 
     if (bind(server_sock_fd, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) < 0) {
-        log_message("ERROR", "SS Bind failed");
+        char err_msg[256];
+        snprintf(err_msg, sizeof(err_msg), "SS Bind failed on port %d - %s", ss_port, strerror(errno));
+        log_message("ERROR", err_msg);
+        printf("\nBind Error: %s\n", strerror(errno));
+        printf("Possible reasons:\n");
+        printf("  1. Port %d is already in use (another process running?)\n", ss_port);
+        printf("  2. Permission denied (try port > 1024)\n");
+        printf("  3. Run: lsof -i :%d  to see what's using the port\n\n", ss_port);
         exit(EXIT_FAILURE);
     }
 

@@ -1,14 +1,3 @@
-/*
- * =====================================================================================
- *
- * Filename:  error_codes.h
- *
- * Description:  Comprehensive Error Code System for Network File System
- *               Universal error codes used across Client, Name Server, and Storage Server
- *
- * =====================================================================================
- */
-
 #ifndef ERROR_CODES_H
 #define ERROR_CODES_H
 

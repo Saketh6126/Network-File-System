@@ -1,13 +1,3 @@
-/*
- * - It listens for connections from Clients and Storage Servers.
- * - Clients and Storage Serverscan be on different machines.
- * - It handles user registration ("REGISTER_CLIENT").
- * - It handles new file creation ("CREATE").
- * - It answers requests for the user list ("LIST").
- * - It answers requests for the file list ("VIEW").
- * - It stores user and file metadata persistently in .dat files.
-*/
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,9 +9,11 @@
 #include "logger.h"     // Our logging function
 #include "error_codes.h" // Universal error code system
 
-#define NM_PORT 8080
+// Default port - can be overridden by command line or environment
+#define DEFAULT_NM_PORT 8080
+int NM_PORT = DEFAULT_NM_PORT;
 #define MAX_CONNECTIONS 20
-#define MAX_BUFFER 1024
+#define MAX_BUFFER 2048
 #define MAX_STORAGE_SERVERS 10
 
 // --- Globals for Persistence and State ---
@@ -2006,6 +1998,7 @@ void* handle_connection(void* arg) {
                             // Forward CREATE to Storage Server
                             if (ss_ip1) {
                                 int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+                                int success = 0;
                                 if (ss_sock >= 0) {
                                     struct sockaddr_in ss_addr;
                                     memset(&ss_addr, 0, sizeof(ss_addr));
@@ -2017,21 +2010,46 @@ void* handle_connection(void* arg) {
                                         char create_cmd[MAX_BUFFER];
                                         snprintf(create_cmd, sizeof(create_cmd), "CREATE %s %s\n", 
                                                 filename, registered_username);
+                                        
+                                        sprintf(log_buf, "Forwarding to SS: %s", create_cmd);
+                                        log_message("DEBUG", log_buf);
+                                        
                                         send(ss_sock, create_cmd, strlen(create_cmd), 0);
                                         
                                         char ack[100];
-                                        read(ss_sock, ack, sizeof(ack));
+                                        ssize_t ack_bytes = read(ss_sock, ack, sizeof(ack) - 1);
+                                        if (ack_bytes > 0) {
+                                            ack[ack_bytes] = '\0';
+                                            sprintf(log_buf, "SS responded: %s", ack);
+                                            log_message("DEBUG", log_buf);
+                                            success = 1;
+                                        } else {
+                                            log_message("WARN", "No response from SS for CREATE");
+                                        }
+                                    } else {
+                                        sprintf(log_buf, "Failed to connect to SS at %s:%d", ss_ip1, ss_port1);
+                                        log_message("WARN", log_buf);
                                     }
                                     close(ss_sock);
+                                } else {
+                                    log_message("WARN", "Failed to create socket for SS connection");
                                 }
                                 
-                                sprintf(log_buf, "User '%s' created file '%s' (assigned to SS %d)", 
-                                    registered_username, filename, ss_port1);
-                                log_message("INFO", log_buf);
-                                
-                                char response[100];
-                                sprintf(response, "File '%s' created successfully.\n", filename);
-                                send(client_sock_fd, response, strlen(response), 0);
+                                if (success) {
+                                    sprintf(log_buf, "User '%s' created file '%s' (assigned to SS %d)", 
+                                        registered_username, filename, ss_port1);
+                                    log_message("INFO", log_buf);
+                                    
+                                    char response[100];
+                                    sprintf(response, "File '%s' created successfully.\n", filename);
+                                    send(client_sock_fd, response, strlen(response), 0);
+                                } else {
+                                    send_error(client_sock_fd, ERR_CONNECTION_FAILED, 
+                                              "Failed to connect to storage server");
+                                }
+                            } else {
+                                send_error(client_sock_fd, ERR_SS_NOT_AVAILABLE, 
+                                          "Storage server not available");
                             }
                         }
                     }
@@ -2863,8 +2881,8 @@ void* handle_connection(void* arg) {
                         char ss_ip[INET_ADDRSTRLEN];
                         int ss_port;
                         if (find_file_storage_server(filename, ss_ip, &ss_port)) {
-                            // Check for resource contention before REVERT
-                            if (strcmp(cmd, "REVERT") == 0) {
+                            // Check for resource contention before CHECKPOINT and REVERT
+                            if (strcmp(cmd, "CHECKPOINT") == 0 || strcmp(cmd, "REVERT") == 0) {
                                 int check_sock = socket(AF_INET, SOCK_STREAM, 0);
                                 if (check_sock < 0) {
                                     send_error(client_sock_fd, ERR_CONNECTION_FAILED, "Failed to connect for lock check");
@@ -2887,11 +2905,19 @@ void* handle_connection(void* arg) {
                                         close(check_sock);
                                         
                                         if (strncmp(lock_resp, "LOCKED", 6) == 0) {
-                                            send_error(client_sock_fd, ERR_RESOURCE_LOCKED, 
-                                                      "Cannot revert - file is currently being modified");
-                                            char lb[MAX_BUFFER];
-                                            snprintf(lb, sizeof(lb), "REVERT rejected for '%s' - resource contention", filename);
-                                            log_message("WARNING", lb);
+                                            if (strcmp(cmd, "CHECKPOINT") == 0) {
+                                                send_error(client_sock_fd, ERR_RESOURCE_LOCKED, 
+                                                          "Cannot create checkpoint - file is currently being modified by another user");
+                                                char lb[MAX_BUFFER];
+                                                snprintf(lb, sizeof(lb), "CHECKPOINT rejected for '%s' - resource contention", filename);
+                                                log_message("WARNING", lb);
+                                            } else {
+                                                send_error(client_sock_fd, ERR_RESOURCE_LOCKED, 
+                                                          "Cannot revert - file is currently being modified");
+                                                char lb[MAX_BUFFER];
+                                                snprintf(lb, sizeof(lb), "REVERT rejected for '%s' - resource contention", filename);
+                                                log_message("WARNING", lb);
+                                            }
                                             return NULL;
                                         }
                                     }
@@ -3098,9 +3124,45 @@ void handle_sigint(int sig __attribute__((unused))) {
     close(server_sock_fd);
 }
 
-int main() {
+void print_usage_nm(const char* program) {
+    printf("Usage: %s [PORT]\n", program);
+    printf("\n");
+    printf("Arguments:\n");
+    printf("  PORT  Port number to listen on (default: 8080)\n");
+    printf("\n");
+    printf("Environment Variables:\n");
+    printf("  NM_PORT  Name Server port\n");
+    printf("\n");
+    printf("Examples:\n");
+    printf("  %s       # Listen on default port 8080\n", program);
+    printf("  %s 9090  # Listen on port 9090\n", program);
+    printf("  NM_PORT=9090 %s  # Using environment variable\n", program);
+}
+
+int main(int argc, char* argv[]) {
     struct sockaddr_in nm_addr, client_addr;
     socklen_t client_addr_len = sizeof(client_addr);
+    
+    // Check for help flag
+    if (argc > 1 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
+        print_usage_nm(argv[0]);
+        return 0;
+    }
+    
+    // Configure port from environment or argument
+    char* env_port = getenv("NM_PORT");
+    if (env_port) {
+        NM_PORT = atoi(env_port);
+    }
+    
+    // Command line argument overrides environment
+    if (argc >= 2) {
+        NM_PORT = atoi(argv[1]);
+    }
+    
+    printf("\n=== Name Server Starting ===\n");
+    printf("  Port: %d\n", NM_PORT);
+    printf("============================\n\n");
     
     // Register the signal handler for graceful termination (Ctrl+C)
     signal(SIGINT, handle_sigint);

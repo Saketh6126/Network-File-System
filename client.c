@@ -1,17 +1,3 @@
-/*
- * =====================================================================================
- *
- * Filename:  client.c
- *
- * Description:  The User Client.
- * - Connects to the Name Server.
- * - Asks user for username and sends REGISTER_CLIENT.
- * - Enters a command loop to send commands (LIST, CREATE)
- * - Reads and prints responses from the NM.
- *
- * =====================================================================================
- */
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,12 +7,18 @@
 #include <arpa/inet.h>  // For inet_pton, htons
 #include <sys/socket.h> // For socket, connect
 #include <sys/select.h> // For select, fd_set
+#include <errno.h>      // For errno, strerror
 
 #include "logger.h"     // Clients can log too, for debugging
 #include "error_codes.h" // Universal error code system
 
-#define NM_IP "127.0.0.1"
-#define NM_PORT 8080
+// Default values - can be overridden by environment variables or command line
+#define DEFAULT_NM_IP "127.0.0.1"
+#define DEFAULT_NM_PORT 8080
+
+// Global variables for configurable connection
+char NM_IP[256] = DEFAULT_NM_IP;
+int NM_PORT = DEFAULT_NM_PORT;
 #define MAX_BUFFER 1024
 
 volatile sig_atomic_t client_running = 1;
@@ -97,9 +89,19 @@ void read_server_response() {
         buffer[bytes_read] = '\0';
         // Print directly without wrapper
         printf("%s", buffer);
-    } else {
+    } else if (bytes_read == 0) {
         log_message("ERROR", "Server disconnected.");
+        printf("ERROR: Connection to server lost.\n");
         client_running = 0;
+        close(nm_sock_fd);
+    } else {
+        // bytes_read < 0 means error
+        char err_buf[256];
+        snprintf(err_buf, sizeof(err_buf), "Error reading from server: %s", strerror(errno));
+        log_message("ERROR", err_buf);
+        printf("ERROR: Failed to read from server.\n");
+        client_running = 0;
+        close(nm_sock_fd);
     }
 }
 
@@ -241,8 +243,15 @@ void command_loop(const char* username) {
             trim_whitespace(filename);
             char request[MAX_BUFFER];
             snprintf(request, sizeof(request), "CREATE %s\n", filename);
-            send(nm_sock_fd, request, strlen(request), 0);
+            ssize_t sent = send(nm_sock_fd, request, strlen(request), 0);
+            if (sent < 0) {
+                printf("ERROR: Failed to send command to server.\n");
+                log_message("ERROR", "Failed to send CREATE command");
+                client_running = 0;
+                break;
+            }
             read_server_response();
+            if (!client_running) break;  // Exit if server disconnected
             continue;
         }
 
@@ -1000,10 +1009,56 @@ void handle_move_command(char* filename, char* foldername) {
     read_server_response();
 }
 
-int main() {
+void print_usage(const char* program) {
+    printf("Usage: %s [NAME_SERVER_IP] [NAME_SERVER_PORT]\n", program);
+    printf("\n");
+    printf("Arguments (all optional):\n");
+    printf("  NAME_SERVER_IP    IP address of Name Server (default: 127.0.0.1)\n");
+    printf("  NAME_SERVER_PORT  Port of Name Server (default: 8080)\n");
+    printf("\n");
+    printf("Environment Variables:\n");
+    printf("  NM_IP    Name Server IP address\n");
+    printf("  NM_PORT  Name Server port\n");
+    printf("\n");
+    printf("Examples:\n");
+    printf("  %s                    # Connect to localhost:8080\n", program);
+    printf("  %s 192.168.1.100      # Connect to 192.168.1.100:8080\n", program);
+    printf("  %s 192.168.1.100 9090 # Connect to 192.168.1.100:9090\n", program);
+    printf("  NM_IP=192.168.1.100 %s # Using environment variable\n", program);
+}
+
+int main(int argc, char* argv[]) {
     struct sockaddr_in nm_addr;
     char username[100];
     char register_buffer[MAX_BUFFER];
+
+    // Check for help flag
+    if (argc > 1 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
+        print_usage(argv[0]);
+        return 0;
+    }
+    
+    // Configure Name Server IP and Port from environment or arguments
+    char* env_ip = getenv("NM_IP");
+    char* env_port = getenv("NM_PORT");
+    
+    if (env_ip) {
+        strncpy(NM_IP, env_ip, sizeof(NM_IP) - 1);
+    }
+    if (env_port) {
+        NM_PORT = atoi(env_port);
+    }
+    
+    // Command line arguments override environment variables
+    if (argc >= 2) {
+        strncpy(NM_IP, argv[1], sizeof(NM_IP) - 1);
+        NM_IP[sizeof(NM_IP) - 1] = '\0';
+    }
+    if (argc >= 3) {
+        NM_PORT = atoi(argv[2]);
+    }
+    
+    printf("Connecting to Name Server at %s:%d\n", NM_IP, NM_PORT);
 
     signal(SIGINT, handle_sigint);
     signal(SIGTSTP, handle_sigtstp);  // Handle Ctrl+Z
@@ -1020,20 +1075,31 @@ int main() {
     memset(&nm_addr, 0, sizeof(nm_addr));
     nm_addr.sin_family = AF_INET;
     nm_addr.sin_port = htons(NM_PORT);
-    // Convert IP string "127.0.0.1" to binary
+    // Convert IP string to binary
     if (inet_pton(AF_INET, NM_IP, &nm_addr.sin_addr) <= 0) {
         log_message("ERROR", "Invalid server IP");
         close(nm_sock_fd);
         exit(EXIT_FAILURE);
     }
 
-
     // --- 3. Connect to Name Server ---
-    // `connect()` attempts to establish a TCP connection.
-    // It's a "blocking" call. It will wait until the
-    // server `accept()`s the connection.
+    // Set connection timeout to avoid long waits
+    struct timeval timeout;
+    timeout.tv_sec = 5;  // 5 second timeout
+    timeout.tv_usec = 0;
+    setsockopt(nm_sock_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(nm_sock_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    
     if (connect(nm_sock_fd, (struct sockaddr*)&nm_addr, sizeof(nm_addr)) < 0) {
-        log_message("ERROR", "Could not connect to Name Server. Is it running?");
+        char err_msg[256];
+        snprintf(err_msg, sizeof(err_msg), "Could not connect to Name Server at %s:%d - %s. Is it running?", 
+                 NM_IP, NM_PORT, strerror(errno));
+        log_message("ERROR", err_msg);
+        printf("\nConnection failed: %s\n", strerror(errno));
+        printf("Please check:\n");
+        printf("  1. Name Server is running on %s:%d\n", NM_IP, NM_PORT);
+        printf("  2. IP address is correct (use 127.0.0.1 for local)\n");
+        printf("  3. Firewall allows connections\n\n");
         close(nm_sock_fd);
         exit(EXIT_FAILURE);
     }
@@ -1053,7 +1119,6 @@ int main() {
     strcpy(current_username, username);
 
     // --- 5. Register username with NM ---
-    // This is the *first* message we send, as required by the NM.
     snprintf(register_buffer, sizeof(register_buffer), "REGISTER_CLIENT %s\n", username);
     
     if (send(nm_sock_fd, register_buffer, strlen(register_buffer), 0) < 0) {
@@ -1063,7 +1128,6 @@ int main() {
     }
 
     // --- 6. Wait for Registration ACK ---
-    // We must wait for the "OK" from the server before continuing.
     char ack_buffer[100];
     ssize_t bytes_read = read(nm_sock_fd, ack_buffer, sizeof(ack_buffer) - 1);
     

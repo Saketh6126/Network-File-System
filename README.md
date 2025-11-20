@@ -103,20 +103,28 @@ make
 
 ## Execution
 
-### 1. Start the Name Server
+### Local Deployment (Single Machine)
+
+#### 1. Start the Name Server
 
 ```bash
 ./name_server
+# Or with custom port:
+./name_server 9090
 ```
 
 **Output:**
 ```
+=== Name Server Starting ===
+  Port: 8080
+============================
+
 [Thu Nov 13 19:00:00 2025] [INFO] Name Server listening on port 8080
 ```
 
 The Name Server must be started first as it coordinates all operations.
 
-### 2. Start Storage Servers
+#### 2. Start Storage Servers
 
 Open **separate terminals** for each storage server:
 
@@ -132,19 +140,182 @@ Open **separate terminals** for each storage server:
 
 **Output (each):**
 ```
+=== Storage Server Configuration ===
+  Port:        9001
+  Name Server: 127.0.0.1:8080
+=====================================
+
 [Thu Nov 13 19:00:05 2025] [INFO] Connected to Name Server, registering port 9001
 [Thu Nov 13 19:00:05 2025] [INFO] Storage Server listening on port 9001
 ```
 
 **Note:** You can start as many storage servers as needed with different ports (e.g., 9003, 9004, etc.)
 
-### 3. Start Client(s)
+#### 3. Start Client(s)
 
 Open **new terminal(s)** for each client:
 
 ```bash
 ./client
 ```
+
+---
+
+### Multi-Device Deployment (Network) 🌐
+
+Deploy the system across multiple physical machines on your network.
+
+#### Network Setup
+
+Assume you have three machines:
+- **Machine A** (IP: 192.168.1.100) - Name Server
+- **Machine B** (IP: 192.168.1.101) - Storage Server 1
+- **Machine C** (IP: 192.168.1.102) - Storage Server 2 + Client
+
+#### On Machine A (Name Server):
+
+```bash
+# Start Name Server (listens on all interfaces by default)
+./name_server
+# Or with custom port:
+./name_server 9090
+```
+
+**Output:**
+```
+=== Name Server Starting ===
+  Port: 8080
+============================
+```
+
+#### On Machine B (Storage Server):
+
+```bash
+# Connect to Name Server at 192.168.1.100:8080
+./storage_server 9001 192.168.1.100
+# Or with custom Name Server port:
+./storage_server 9001 192.168.1.100 9090
+```
+
+**Output:**
+```
+=== Storage Server Configuration ===
+  Port:        9001
+  Name Server: 192.168.1.100:8080
+=====================================
+```
+
+#### On Machine C (Storage Server + Client):
+
+**Storage Server:**
+```bash
+./storage_server 9002 192.168.1.100
+```
+
+**Client:**
+```bash
+# Connect to Name Server at 192.168.1.100:8080
+./client 192.168.1.100
+# Or with custom port:
+./client 192.168.1.100 9090
+```
+
+**Output:**
+```
+Connecting to Name Server at 192.168.1.100:8080
+```
+
+#### Using Environment Variables (Alternative)
+
+Instead of command-line arguments, you can use environment variables:
+
+```bash
+# On Storage Server machines:
+export NM_IP=192.168.1.100
+export NM_PORT=8080
+./storage_server 9001
+
+# On Client machines:
+export NM_IP=192.168.1.100
+export NM_PORT=8080
+./client
+```
+
+#### Command-Line Arguments Reference
+
+**Name Server:**
+```bash
+./name_server [PORT]
+
+Arguments:
+  PORT  Port number to listen on (default: 8080)
+
+Examples:
+  ./name_server           # Default port 8080
+  ./name_server 9090      # Custom port 9090
+```
+
+**Storage Server:**
+```bash
+./storage_server <PORT> [NAME_SERVER_IP] [NAME_SERVER_PORT]
+
+Arguments:
+  PORT              Port number for this storage server (required)
+  NAME_SERVER_IP    IP address of Name Server (default: 127.0.0.1)
+  NAME_SERVER_PORT  Port of Name Server (default: 8080)
+
+Examples:
+  ./storage_server 9001                        # Localhost Name Server
+  ./storage_server 9001 192.168.1.100          # Remote Name Server
+  ./storage_server 9001 192.168.1.100 9090     # Custom NM port
+```
+
+**Client:**
+```bash
+./client [NAME_SERVER_IP] [NAME_SERVER_PORT]
+
+Arguments:
+  NAME_SERVER_IP    IP address of Name Server (default: 127.0.0.1)
+  NAME_SERVER_PORT  Port of Name Server (default: 8080)
+
+Examples:
+  ./client                           # Localhost Name Server
+  ./client 192.168.1.100             # Remote Name Server
+  ./client 192.168.1.100 9090        # Custom NM port
+```
+
+#### Firewall Configuration
+
+Ensure the following ports are open on each machine:
+
+**Name Server Machine:**
+- Port 8080 (or custom port) - TCP incoming
+
+**Storage Server Machines:**
+- Port 9001, 9002, etc. - TCP incoming
+- Port 8080 (Name Server) - TCP outgoing
+
+**Client Machines:**
+- Port 8080 (Name Server) - TCP outgoing
+- Ports 9001, 9002, etc. - TCP outgoing
+
+**On Linux (ufw):**
+```bash
+# Name Server
+sudo ufw allow 8080/tcp
+
+# Storage Server
+sudo ufw allow 9001/tcp
+```
+
+**On macOS:**
+```bash
+# Allow incoming connections in System Settings > Network > Firewall
+```
+
+---
+
+### After Starting Client
 
 **Initial Prompt:**
 ```
